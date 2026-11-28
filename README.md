@@ -84,6 +84,30 @@ print([(question["display_number"], len(question["items"])) for question in ques
 
 `pytest` 的 Sheets 與結算測試使用替身。`NOTES_COURSE_ACCESS` 由 activities 註冊；`NOTES_ENDED_SNAPSHOT` 由 `create_app` 註冊為 quiz 的 `get_ended_snapshot(teacher_id, activity_id)` adapter。真正的 Google Sheets 登入、讀寫與人工驗收須另外執行。
 
+## 教師 Google 登入
+
+教師可在登入頁按「使用 Google 登入」，以 Google 帳號登入；帳號密碼登入仍保留，作為示範模式與備援。學生不需要 Google 帳號。
+
+1. 在 Google Cloud Console 建立 OAuth 用戶端，類型選「Web application」，範圍只需 `openid`、`email`、`profile`。
+2. 「已授權的重新導向 URI」加入以下兩個網址：
+   - `http://127.0.0.1:5000/auth/google/callback`
+   - `http://localhost:5000/auth/google/callback`
+3. 下載 client JSON，放在 repo 外，並在啟動伺服器的 cmd 視窗設定路徑（以下為占位範例）：
+
+```bat
+set "GUIDED_NOTES_GOOGLE_WEB_CLIENT_SECRETS=C:\private\google-web-client.json"
+python -m flask --app guided_notes:create_app init-db
+python -m flask --app guided_notes:create_app run
+```
+
+既有資料庫須重新執行 `init-db`，以建立 Google 身分與登入嘗試資料表；既有資料不受影響。請以 `http://127.0.0.1:5000` 或 `http://localhost:5000` 開啟網站，兩者的登入狀態互不相通。未設定環境變數、檔案不存在、檔案位於 repo 內或使用其他網址時，Google 按鈕會停用並說明原因。
+
+- 教師以 Google 驗證後的帳號識別（`sub`），不以 email 判斷；第一次登入會建立新教師，之後回到同一位教師。
+- 由 Google 登入建立的教師不能用帳號密碼登入；`create-teacher` 不接受以 `google:` 開頭的帳號。
+- 登出只登出本系統，不會登出 Google，也不影響同一瀏覽器的學生加入紀錄。
+- Google 登入不等於取得 Google Sheets 權限；Notes 仍使用上一節的 `NOTES_GOOGLE_*` 授權方式。
+- `pytest` 以替身取代 Google 的 token 交換與 ID token 驗證，不連網、不需要真實憑證。
+
 ## 開發流程
 
 每個功能使用獨立 OpenSpec change 與功能分支：`explore` → `propose` → `apply` → `verify` → `sync` → `archive`。完成 verify 後發 PR，由另一位組員審查；共同需求變動先與 SpecKit 組確認。

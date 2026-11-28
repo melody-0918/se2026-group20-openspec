@@ -4,6 +4,7 @@
 <body>
   <main>
     <h1>教師首頁</h1>
+    {% if identity %}<p>目前登入：{% if identity.kind == 'google' %}Google 教師 {{ identity.label }}{% else %}帳號 {{ identity.label }}{% endif %}</p>{% endif %}
     <p><a class="button-link" href="{{ url_for('activities.teacher_courses') }}">管理課程與課堂</a></p>
     <form method="post" action="{{ url_for('auth.logout') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
