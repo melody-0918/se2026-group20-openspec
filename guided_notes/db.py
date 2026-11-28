@@ -64,6 +64,16 @@ CREATE TABLE IF NOT EXISTS student_proofs (
     revoked_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS classroom_presence_pages (
+    proof_id TEXT NOT NULL REFERENCES student_proofs(id),
+    page_id TEXT NOT NULL,
+    last_seen_ms INTEGER NOT NULL,
+    departed_until_ms INTEGER,
+    PRIMARY KEY (proof_id, page_id)
+);
+CREATE INDEX IF NOT EXISTS idx_classroom_presence_last_seen
+    ON classroom_presence_pages(last_seen_ms);
+
 CREATE TABLE IF NOT EXISTS activities (
     id TEXT PRIMARY KEY,
     classroom_id TEXT NOT NULL REFERENCES classrooms(id),

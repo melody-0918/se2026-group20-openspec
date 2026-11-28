@@ -11,6 +11,8 @@
 {% if not state.classroom_ended %}<script>
 const stateUrl={{ url_for('quiz.student_quiz_state')|tojson }};
 const csrf={{ csrf_token()|tojson }};
+const presenceHeartbeatUrl={{ url_for('activities.student_presence_heartbeat', classroom_id=state.classroom_id)|tojson }};
+const presenceLeaveUrl={{ url_for('activities.student_presence_leave', classroom_id=state.classroom_id)|tojson }};
 let loadedActivity=null, phase=null, loadedContent=null;
 let appliedVersion={{ state.state_version }};
 let nextRequestSequence=0, appliedRequestSequence=0, pollInFlight=false;
@@ -40,4 +42,12 @@ async function refresh(){if(pollInFlight)return;pollInFlight=true;const requestS
  const name=document.getElementById('activity-name');const phaseText=document.getElementById('activity-phase');if(d.activity_id!==loadedActivity){loadedActivity=null;phase=d.phase;loadedContent=null;name.textContent='';await loadContent(d.activity_id);}if(freshActivityState?.activity?.id===d.activity_id){name.textContent=freshActivityState.activity.name;phaseText.textContent=phaseLabels[freshActivityState.activity.phase]||freshActivityState.activity.phase;}else if(d.activity_id){phaseText.textContent=phaseLabels[d.phase]||d.phase||'';}else{name.textContent='';phaseText.textContent='等候活動';}if(d.phase!==phase)setPhase(d.phase);document.getElementById('waiting').hidden=!!d.activity_id;renderStatus(d);
  }catch(_){}finally{pollInFlight=false;}}
 refresh();setInterval(refresh,1000);
+let presencePageId=crypto.randomUUID();
+let presenceRequestSequence=0, presenceRequestInFlight=false;
+async function sendPresenceHeartbeat(){const sequence=++presenceRequestSequence;presenceRequestInFlight=true;try{await fetch(presenceHeartbeatUrl,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body:new URLSearchParams({page_id:presencePageId,csrf_token:csrf}),cache:'no-store'});}catch(_){}finally{if(sequence===presenceRequestSequence)presenceRequestInFlight=false;}}
+function sendPresenceLeave(){const body=new URLSearchParams({page_id:presencePageId,csrf_token:csrf});try{if(navigator.sendBeacon&&navigator.sendBeacon(presenceLeaveUrl,body))return;}catch(_){}try{fetch(presenceLeaveUrl,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body,keepalive:true});}catch(_){}}
+sendPresenceHeartbeat();setInterval(sendPresenceHeartbeat,1000);
+window.addEventListener('online',sendPresenceHeartbeat);
+window.addEventListener('pagehide',sendPresenceLeave);
+window.addEventListener('pageshow',event=>{if(event.persisted){presencePageId=crypto.randomUUID();sendPresenceHeartbeat();}});
 </script>{% endif %}</body></html>
