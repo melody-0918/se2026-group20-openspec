@@ -282,7 +282,7 @@ def test_student_page_embeds_presence_lifecycle_without_session_storage(app):
     token = _join(app, code, "甲組")
     page = _authenticated_client(app, token).get("/activities/student").get_data(as_text=True)
     assert "presenceHeartbeatUrl" in page and "setInterval(sendPresenceHeartbeat,1000)" in page
-    assert "presenceRequestInFlight" in page and "sequence===presenceRequestSequence" in page
+    assert "presenceRequestInFlight" not in page
     assert "window.addEventListener('online',sendPresenceHeartbeat)" in page
     assert "window.addEventListener('pagehide',sendPresenceLeave)" in page
     assert "navigator.sendBeacon" in page and "keepalive:true" in page
@@ -299,7 +299,8 @@ def test_teacher_page_embeds_presence_block_and_request_sequence(app):
     page = client.get(f"/activities/teacher/classrooms/{classroom}").get_data(as_text=True)
     assert 'id="classroom-presence"' in page and "人在線" in page
     assert "refreshPresence();setInterval(refreshPresence,1000)" in page
-    assert "nextPresenceRequestSequence" in page and "sequence!==nextPresenceRequestSequence" in page
+    assert "nextPresenceRequestSequence" in page and "sequence<=appliedPresenceRequestSequence" in page
+    assert "sequence!==nextPresenceRequestSequence" not in page
     assert "presenceStale.hidden=false" in page and "presenceStale.hidden=true" in page
 
 
