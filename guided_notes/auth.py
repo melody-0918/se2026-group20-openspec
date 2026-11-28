@@ -4,6 +4,7 @@ import click
 from flask import Blueprint, flash, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from . import google_login
 from .db import get_db
 
 
@@ -11,9 +12,17 @@ bp = Blueprint("auth", __name__)
 GENERIC_LOGIN_ERROR = "帳號或密碼錯誤。"
 
 
+def render_login(error: str | None = None, error_code: str | None = None, status: int = 200):
+    reason = google_login.unavailable_reason(request.host)
+    return render_template(
+        "login.html", error=error, error_code=error_code,
+        google_available=reason is None, google_unavailable_reason=reason,
+    ), status
+
+
 @bp.get("/login")
 def login():
-    return render_template("login.html")
+    return render_login()
 
 
 @bp.post("/login")
@@ -21,15 +30,40 @@ def login_post():
     username = request.form.get("username", "").strip()
     password = request.form.get("password", "")
     teacher = get_db().execute(
-        "SELECT id, password_hash FROM teachers WHERE username = ?", (username,)
+        """SELECT id, password_hash FROM teachers
+           WHERE username = ?
+             AND NOT EXISTS (SELECT 1 FROM teacher_google_identities g WHERE g.teacher_id = teachers.id)""",
+        (username,),
     ).fetchone()
     if teacher is None or not check_password_hash(teacher["password_hash"], password):
-        return render_template(
-            "login.html", error=GENERIC_LOGIN_ERROR, error_code="LOGIN_FAILED"
-        ), 401
+        return render_login(GENERIC_LOGIN_ERROR, "LOGIN_FAILED", 401)
 
     session.clear()
     session["teacher_id"] = teacher["id"]
+    return redirect(url_for("pages.teacher_home"))
+
+
+@bp.post("/auth/google/start")
+def google_start():
+    try:
+        attempt_id, authorization_url = google_login.start_login(request.host)
+    except google_login.GoogleLoginError as error:
+        return render_login(error.message, error.code, error.status_code)
+    session[google_login.SESSION_ATTEMPT_KEY] = attempt_id
+    return redirect(authorization_url)
+
+
+@bp.get("/auth/google/callback")
+def google_callback():
+    attempt_id = session.get(google_login.SESSION_ATTEMPT_KEY)
+    try:
+        teacher_id = google_login.complete_login(
+            request.args, attempt_id, lambda: session.pop(google_login.SESSION_ATTEMPT_KEY, None)
+        )
+    except google_login.GoogleLoginError as error:
+        return render_login(error.message, error.code, error.status_code)
+    session.clear()
+    session["teacher_id"] = teacher_id
     return redirect(url_for("pages.teacher_home"))
 
 
@@ -46,6 +80,8 @@ def create_teacher_command(username: str) -> None:
     username = username.strip()
     if not username:
         raise click.ClickException("教師帳號不可為空。")
+    if username.lower().startswith(google_login.GOOGLE_USERNAME_PREFIX):
+        raise click.ClickException("以 google: 開頭的帳號保留給 Google 教師，請改用其他帳號名稱。")
 
     password = click.prompt("請輸入教師密碼", hide_input=True, confirmation_prompt=False)
     confirmation = click.prompt("請再次輸入教師密碼", hide_input=True, confirmation_prompt=False)

@@ -75,10 +75,10 @@ google_login_attempts(
 ```
 
 - **開始登入**：先執行一條 `DELETE FROM google_login_attempts WHERE expires_at <= ?` 刪除過期紀錄，再 INSERT 新紀錄，並把 `id` 寫進 session。不新增背景執行緒。
-- **callback 消耗**：先從 session 取出 attempt id（無論結果都移除）。接著在 `BEGIN IMMEDIATE` 內以 `state_hash` 查詢；只要查到，就一律 `UPDATE ... SET consumed_at=?, nonce=NULL, code_verifier=NULL`，所以成功、取消、失敗、過期、重放都會清除這兩個欄位。COMMIT 後才在交易外進行網路請求，不在持有寫鎖時連網。判定順序如下：
+- **callback 消耗**：先讀取 session 中的 attempt id（暫不移除）。接著在 `BEGIN IMMEDIATE` 內以 `state_hash` 查詢；只要查到，就一律 `UPDATE ... SET consumed_at=?, nonce=NULL, code_verifier=NULL`，所以成功、取消、失敗、過期、重放都會清除這兩個欄位。COMMIT 後才在交易外進行網路請求，不在持有寫鎖時連網。判定順序如下：
   1. 沒有 `state`，或找不到 `state_hash` → `GOOGLE_LOGIN_FAILED`。
   2. `consumed_at` 已有值 → 重放，`GOOGLE_LOGIN_FAILED`。
-  3. 紀錄 `id` 與 session 中的 attempt id 不符（含 session 沒有 attempt id）→ `GOOGLE_LOGIN_FAILED`，可擋下 login CSRF。
+  3. 紀錄 `id` 與 session 中的 attempt id 不符（含 session 沒有 attempt id）→ `GOOGLE_LOGIN_FAILED`，可擋下 login CSRF。此時保留 session 中原本的 attempt id，所以同一瀏覽器較早開始的那次 callback 失敗時，不會破壞最後開始的那次。只有紀錄 `id` 與 session 中的 attempt id 相符時（含之後判定為過期、取消或失敗），才從 session 移除 attempt id。
   4. `expires_at <= now` → `GOOGLE_LOGIN_EXPIRED`。
   5. Google 回傳 `error`（`access_denied` 等）→ `GOOGLE_LOGIN_CANCELLED`。
   6. 缺少 `code` → `GOOGLE_LOGIN_FAILED`。

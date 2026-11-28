@@ -4,6 +4,8 @@ from functools import wraps
 
 from flask import Blueprint, redirect, render_template, session, url_for
 
+from .google_login import teacher_identity
+
 
 bp = Blueprint("pages", __name__)
 
@@ -26,4 +28,4 @@ def index():
 @bp.get("/teacher")
 @teacher_required
 def teacher_home():
-    return render_template("teacher.html")
+    return render_template("teacher.html", identity=teacher_identity(session["teacher_id"]))

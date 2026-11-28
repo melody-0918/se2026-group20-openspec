@@ -115,9 +115,13 @@ callback SHALL 只在 `state` 對應本瀏覽器開始、尚未使用且未過�
 ### Requirement: 並行首次登入不重複建立教師
 同一 Google 身分同時完成多個首次登入時，系統 SHALL 只建立一位教師，所有請求都登入為該教師。（本組自行決定，對應 SpecKit 007）
 
-#### Scenario: 兩個分頁同時完成首次登入
-- **WHEN** 同一 Google 身分的兩個登入嘗試幾乎同時通過驗證，且資料庫中尚無該身分
-- **THEN** 系統只新增一位教師與一筆身分對應，兩個分頁都以同一 `teacher_id` 登入
+#### Scenario: 兩個不同瀏覽器 session 同時完成首次登入
+- **WHEN** 同一 Google 身分在兩個不同瀏覽器 session 的登入嘗試幾乎同時通過驗證，且資料庫中尚無該身分
+- **THEN** 系統只新增一位教師與一筆身分對應，兩個 session 都以同一 `teacher_id` 登入
+
+#### Scenario: 同一瀏覽器先後開始兩次 Google 登入
+- **WHEN** 同一瀏覽器先後開始兩次 Google 登入，兩次的 callback 都送達
+- **THEN** 只有最後開始的那次可以完成登入；較早那次回到登入頁並顯示 `GOOGLE_LOGIN_FAILED` 與重試提示，且不論兩個 callback 的到達順序，都不影響最後那次登入
 
 ### Requirement: Google 教師只能存取自己的資料
 Google 教師 SHALL 與帳密教師使用相同的教師權限檢查，只能存取自己的課程、講義、活動與回填資料。（本組自行決定，對應 SpecKit 007；權限沿用 D04）

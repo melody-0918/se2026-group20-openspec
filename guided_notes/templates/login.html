@@ -5,12 +5,20 @@
   <main>
     <h1>教師登入</h1>
     {% if error %}<p role="alert"><strong>{{ error_code }}</strong> {{ error }}</p>{% endif %}
-    <form method="post">
+    <form method="post" action="{{ url_for('auth.login_post') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label>帳號 <input name="username" autocomplete="username" required></label>
       <label>密碼 <input name="password" type="password" autocomplete="current-password" required></label>
       <button type="submit">登入</button>
     </form>
+    <section aria-labelledby="google-login-heading">
+      <h2 id="google-login-heading">使用 Google 帳號</h2>
+      <form method="post" action="{{ url_for('auth.google_start') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit"{% if not google_available %} disabled aria-describedby="google-login-status"{% endif %}>使用 Google 登入</button>
+      </form>
+      {% if not google_available %}<p id="google-login-status">{{ google_unavailable_reason }}</p>{% endif %}
+    </section>
   </main>
 </body>
 </html>

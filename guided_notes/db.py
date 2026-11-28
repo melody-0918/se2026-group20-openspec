@@ -15,6 +15,28 @@ CREATE TABLE IF NOT EXISTS teachers (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS teacher_google_identities (
+    teacher_id INTEGER NOT NULL UNIQUE REFERENCES teachers(id),
+    issuer TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    email TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (issuer, subject)
+);
+
+CREATE TABLE IF NOT EXISTS google_login_attempts (
+    id TEXT PRIMARY KEY,
+    state_hash TEXT NOT NULL UNIQUE,
+    nonce TEXT,
+    code_verifier TEXT,
+    redirect_uri TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    consumed_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_google_login_attempts_expires
+    ON google_login_attempts(expires_at);
+
 CREATE TABLE IF NOT EXISTS courses (
     id TEXT PRIMARY KEY,
     teacher_id INTEGER NOT NULL REFERENCES teachers(id),
