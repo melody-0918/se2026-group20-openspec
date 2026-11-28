@@ -19,7 +19,8 @@ from .notes import get_catalog, get_course_catalog, list_available_catalogs, lis
 
 bp = Blueprint("activities", __name__)
 PROOF_COOKIE = "guided_notes_join_proof"
-JOIN_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+JOIN_CODE_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+UNFINISHED_ACTIVITY_STATUSES = ("preparing", "active")
 PRESENCE_PAGE_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 PRESENCE_TIMEOUT_MS = 4_000
 PRESENCE_RETENTION_MS = 120_000
@@ -142,7 +143,9 @@ def list_course_catalogs(teacher_id: int, course_id: str) -> list[dict]:
 
 def _new_join_code(connection: sqlite3.Connection) -> str:
     for _ in range(100):
-        candidate = "".join(secrets.choice(JOIN_ALPHABET) for _ in range(6))
+        # D22: two uppercase letters followed by three digits; uniqueness is
+        # only required among open classrooms, so closed codes are reusable.
+        candidate = "".join(secrets.choice(JOIN_CODE_LETTERS) for _ in range(2)) + f"{secrets.randbelow(1000):03d}"
         if connection.execute("SELECT 1 FROM classrooms WHERE join_code = ? AND status = 'open'", (candidate,)).fetchone() is None:
             return candidate
     raise AppError("JOIN_CODE_UNAVAILABLE", "目前無法產生加入碼，請稍後再試。", 503)
@@ -217,17 +220,26 @@ def _proof(connection: sqlite3.Connection, token: str | None):
 
 
 def _selected_activity(connection: sqlite3.Connection, classroom_id: str):
-    # Preparing rows use created_at, then SQLite's implicit rowid. Activities are
-    # append-only (there is no delete operation), so rowid preserves insert order
-    # when several activities share the same second-precision created_at value.
+    # D13: a classroom has at most one unfinished activity, which wins; otherwise
+    # the latest ended activity by ended_seq. Legacy rows may still hold several
+    # unfinished activities; active wins and rowid keeps the choice deterministic.
     return connection.execute(
         """SELECT * FROM activities WHERE classroom_id = ?
            ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'preparing' THEN 1 ELSE 2 END,
-                    CASE status WHEN 'preparing' THEN created_at END DESC,
                     CASE status WHEN 'ended' THEN ended_seq END DESC,
                     rowid DESC LIMIT 1""",
         (classroom_id,),
     ).fetchone()
+
+
+def _has_unfinished_activity(connection: sqlite3.Connection, classroom_id: str) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM activities WHERE classroom_id = ? AND status IN ('preparing', 'active') LIMIT 1", (classroom_id,)
+    ).fetchone() is not None
+
+
+def _unfinished_activity_error() -> AppError:
+    return AppError("ACTIVITY_ALREADY_ACTIVE", "請先結束目前的活動。", 409)
 
 
 def _question_numbers(connection: sqlite3.Connection, activity_id: str) -> list[str]:
@@ -351,6 +363,8 @@ def create_activity(teacher_id: int, classroom_id: str, import_id: str, import_v
     classroom = _owned_classroom(connection, classroom_id, teacher_id)
     if classroom["status"] != "open":
         raise AppError("CLASSROOM_CLOSED", "課堂已結束，不能建立活動。", 409)
+    if _has_unfinished_activity(connection, classroom_id):
+        raise _unfinished_activity_error()
     catalog_link = connection.execute(
         """SELECT cc.title FROM course_catalogs cc JOIN classrooms cl ON cl.course_id = cc.course_id
            WHERE cl.id = ? AND cc.import_id = ? AND cc.import_version = ?""",
@@ -369,6 +383,8 @@ def create_activity(teacher_id: int, classroom_id: str, import_id: str, import_v
         classroom = _owned_classroom(connection, classroom_id, teacher_id)
         if classroom["status"] != "open":
             raise AppError("CLASSROOM_CLOSED", "課堂已結束，不能建立活動。", 409)
+        if _has_unfinished_activity(connection, classroom_id):
+            raise _unfinished_activity_error()
         connection.execute(
             "INSERT INTO activities(id, classroom_id, import_id, import_version, title) VALUES (?, ?, ?, ?, ?)",
             (activity_id, classroom_id, import_id, import_version, activity_title),
@@ -402,8 +418,8 @@ def _transition_activity(teacher_id: int, classroom_id: str, activity_id: str, t
             connection.execute("UPDATE activities SET status='active', started_at=CURRENT_TIMESTAMP WHERE id=?", (activity_id,))
             connection.execute("UPDATE classrooms SET state_version = state_version + 1 WHERE id = ?", (classroom_id,))
         else:
-            if activity["status"] != "active":
-                raise AppError("ACTIVITY_NOT_ACTIVE", "只有搶答中的活動可以結束。", 409)
+            if activity["status"] not in UNFINISHED_ACTIVITY_STATUSES:
+                raise AppError("ACTIVITY_NOT_ACTIVE", "只有準備中或搶答中的活動可以結束。", 409)
             connection.execute("UPDATE classrooms SET state_version = state_version + 1 WHERE id = ?", (classroom_id,))
             end_sequence = connection.execute(
                 "SELECT state_version FROM classrooms WHERE id = ?", (classroom_id,)
@@ -434,7 +450,7 @@ def close_classroom(teacher_id: int, classroom_id: str) -> None:
             "SELECT state_version FROM classrooms WHERE id = ?", (classroom_id,)
         ).fetchone()[0]
         connection.execute(
-            "UPDATE activities SET status='ended', ended_at=CURRENT_TIMESTAMP, ended_seq=? WHERE classroom_id=? AND status='active'",
+            "UPDATE activities SET status='ended', ended_at=CURRENT_TIMESTAMP, ended_seq=? WHERE classroom_id=? AND status IN ('preparing', 'active')",
             (end_sequence, classroom_id),
         )
 
@@ -485,6 +501,7 @@ def _teacher_classroom_data(teacher_id: int, classroom_id: str) -> dict:
         "SELECT id, name FROM teams WHERE classroom_id=? ORDER BY created_at, rowid", (classroom_id,)
     ).fetchall()]
     classroom["activities"] = []
+    classroom["has_unfinished_activity"] = _has_unfinished_activity(connection, classroom_id)
     for row in connection.execute("SELECT * FROM activities WHERE classroom_id=? ORDER BY created_at, rowid", (classroom_id,)).fetchall():
         activity = dict(row)
         activity["question_numbers"] = _question_numbers(connection, activity["id"])

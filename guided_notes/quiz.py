@@ -234,6 +234,44 @@ def student_quiz_state():
     return jsonify(state)
 
 
+def _student_result_rows(activity, team_id: str) -> list[dict]:
+    """Return D06 student fields: each question's winner plus this team's answer and rank."""
+    rows = []
+    for q in _results_for_activity(activity):
+        winner = q["teams"][0] if q["teams"] else None
+        mine = next((team for team in q["teams"] if team["team_id"] == team_id), None)
+        rows.append({"question_id": q["question_id"], "display_number": q["display_number"],
+                     "winner": ({"team_name": winner["team_name"], "answers": winner["answers"]} if winner else None),
+                     "mine": ({"answers": mine["answers"], "rank": mine["rank"]} if mine else None)})
+    return rows
+
+
+def student_history(token: str | None) -> dict:
+    """List ended activities of the proof's open classroom, except the one shown as current."""
+    connection = get_db()
+    proof = activities._proof(connection, token)
+    if proof["classroom_status"] == "closed":
+        return {"classroom_ended": True}
+    selected = activities._selected_activity(connection, proof["classroom_id"])
+    rows = connection.execute(
+        "SELECT id FROM activities WHERE classroom_id=? AND status='ended' ORDER BY ended_seq, rowid",
+        (proof["classroom_id"],),
+    ).fetchall()
+    history = []
+    for row in rows:
+        if selected is not None and row["id"] == selected["id"]:
+            continue
+        activity = _activity(connection, row["id"])
+        history.append({"activity_id": activity["id"], "name": activity["title"],
+                        "questions": _student_result_rows(activity, proof["team_id"])})
+    return {"classroom_id": proof["classroom_id"], "classroom_ended": False, "activities": history}
+
+
+@bp.get("/api/student/history")
+def student_history_api():
+    return jsonify(student_history(request.cookies.get(activities.PROOF_COOKIE)))
+
+
 @bp.get("/api/classrooms/<classroom_id>/activities/<activity_id>/state")
 def teacher_quiz_state(classroom_id, activity_id):
     teacher_id = session.get("teacher_id")

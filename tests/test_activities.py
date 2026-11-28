@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import sqlite3
 import threading
 
@@ -33,6 +34,24 @@ def setup_catalog(app, teacher_id):
 def make_activity(app, teacher_id, classroom_id, title="活動"):
     with app.app_context():
         return activities.create_activity(teacher_id, classroom_id, "demo-guided-notes", "1", title)
+
+
+def insert_legacy_preparing_activity(classroom_id, title):
+    """Simulate pre-D13 data: an extra preparing activity written directly to the database."""
+    db = get_db()
+    activity_id = activities._id()
+    db.execute(
+        "INSERT INTO activities(id, classroom_id, import_id, import_version, title) VALUES (?, ?, 'demo-guided-notes', '1', ?)",
+        (activity_id, classroom_id, title),
+    )
+    db.execute(
+        """INSERT INTO activity_questions(activity_id, question_id, display_number, question_order)
+           SELECT ?, question_id, display_number, question_order FROM activity_questions
+           WHERE activity_id = (SELECT id FROM activities WHERE classroom_id = ? AND id != ? ORDER BY rowid LIMIT 1)""",
+        (activity_id, classroom_id, activity_id),
+    )
+    db.commit()
+    return activity_id
 
 
 def test_init_db_creates_activity_schema_and_is_idempotent(app):
@@ -235,8 +254,7 @@ def test_classroom_codes_and_team_names_are_scoped(app):
         room_two = activities.create_classroom(owner, course, "課堂二")
         code_two = get_db().execute("SELECT join_code FROM classrooms WHERE id=?", (room_two,)).fetchone()[0]
         assert code_one != code_two
-        assert len(code_one) == len(code_two) == 6
-        assert not set(code_one + code_two) & set("0O1I")
+        assert re.fullmatch(r"[A-Z]{2}[0-9]{3}", code_one) and re.fullmatch(r"[A-Z]{2}[0-9]{3}", code_two)
         token_a, _ = activities.join_classroom(code_one.lower(), "  Team   Alpha ")
         token_b, _ = activities.join_classroom(code_one, "team alpha")
         token_c, _ = activities.join_classroom(code_two, "TEAM ALPHA")
@@ -318,7 +336,7 @@ def test_latest_ended_activity_uses_end_sequence_when_timestamps_match(app):
     with app.app_context():
         token, _ = activities.join_classroom(code, "Alpha")
         activity_a = activities.create_activity(owner, classroom, "demo-guided-notes", "1", "A")
-        activity_b = activities.create_activity(owner, classroom, "demo-guided-notes", "1", "B")
+        activity_b = insert_legacy_preparing_activity(classroom, "B")
 
         activities.start_activity(owner, classroom, activity_b)
         activities.end_activity(owner, classroom, activity_b)
@@ -345,7 +363,10 @@ def test_active_activity_precedes_newer_preparing_activity(app):
         token, _ = activities.join_classroom(code, "Alpha")
         active = activities.create_activity(owner, classroom, "demo-guided-notes", "1", "active")
         activities.start_activity(owner, classroom, active)
-        preparing = activities.create_activity(owner, classroom, "demo-guided-notes", "1", "newer preparing")
+        with pytest.raises(AppError) as err:
+            activities.create_activity(owner, classroom, "demo-guided-notes", "1", "newer preparing")
+        assert err.value.code == "ACTIVITY_ALREADY_ACTIVE"
+        preparing = insert_legacy_preparing_activity(classroom, "newer preparing")
         state = activities.student_state(token)
         assert state["activity"]["id"] == active
         assert state["activity"]["phase"] == "active"
@@ -432,7 +453,6 @@ def test_browser_app_errors_render_chinese_html_with_contextual_return_links(app
     app.config["DEMO_CATALOG"] = True
     with app.app_context():
         first = activities.create_activity(owner, classroom, "demo-guided-notes", "1", "第一個")
-        second = activities.create_activity(owner, classroom, "demo-guided-notes", "1", "第二個")
         activities.start_activity(owner, classroom, first)
     login_page = client.get("/login")
     csrf = re.search(rb'name="csrf_token" value="([^"]+)', login_page.data).group(1).decode()
@@ -440,12 +460,12 @@ def test_browser_app_errors_render_chinese_html_with_contextual_return_links(app
     classroom_page = client.get(f"/activities/teacher/classrooms/{classroom}")
     csrf = re.search(rb'name="csrf_token" value="([^"]+)', classroom_page.data).group(1).decode()
     conflict = client.post(
-        f"/activities/teacher/classrooms/{classroom}/activities/{second}/start",
-        data={"csrf_token": csrf},
+        f"/activities/teacher/classrooms/{classroom}/activities",
+        data={"csrf_token": csrf, "import_id": "demo-guided-notes", "import_version": "1", "title": "第二個"},
     )
     conflict_text = conflict.get_data(as_text=True)
     assert conflict.status_code == 409 and conflict.content_type.startswith("text/html")
-    assert "此課堂已有搶答中的活動" in conflict_text and "ACTIVITY_ALREADY_ACTIVE" in conflict_text
+    assert "請先結束目前的活動" in conflict_text and "ACTIVITY_ALREADY_ACTIVE" in conflict_text
     assert f'href="/activities/teacher/classrooms/{classroom}"' in conflict_text
 
 
@@ -490,7 +510,6 @@ def test_other_errors_in_own_classroom_keep_classroom_and_student_return_links(a
     _, classroom, _ = setup_catalog(app, owner)
     with app.app_context():
         first = activities.create_activity(owner, classroom, "demo-guided-notes", "1", "第一個")
-        second = activities.create_activity(owner, classroom, "demo-guided-notes", "1", "第二個")
         activities.start_activity(owner, classroom, first)
     client = app.test_client()
     _login_teacher(client, "teacher")
@@ -499,8 +518,8 @@ def test_other_errors_in_own_classroom_keep_classroom_and_student_return_links(a
     classroom_page = client.get(f"/activities/teacher/classrooms/{classroom}")
     csrf = re.search(rb'name="csrf_token" value="([^"]+)', classroom_page.data).group(1).decode()
     conflict = client.post(
-        f"/activities/teacher/classrooms/{classroom}/activities/{second}/start",
-        data={"csrf_token": csrf},
+        f"/activities/teacher/classrooms/{classroom}/activities",
+        data={"csrf_token": csrf, "import_id": "demo-guided-notes", "import_version": "1", "title": "第二個"},
     )
     conflict_text = conflict.get_data(as_text=True)
     assert conflict.status_code == 409 and "ACTIVITY_ALREADY_ACTIVE" in conflict_text
@@ -599,7 +618,8 @@ def test_concurrent_start_requests_allow_only_one_active_activity(app):
     owner = teacher(app, "teacher")
     _, classroom, _ = setup_catalog(app, owner)
     one = make_activity(app, owner, classroom, "one")
-    two = make_activity(app, owner, classroom, "two")
+    with app.app_context():
+        two = insert_legacy_preparing_activity(classroom, "two")
     barrier = threading.Barrier(2)
     results = []
 
