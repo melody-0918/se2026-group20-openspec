@@ -98,7 +98,8 @@ select {
   font: inherit;
 }
 
-button {
+button,
+.button-link {
   min-height: 52px;
   margin: 0.35rem 0.5rem 0.35rem 0;
   padding: 0.65rem 1.15rem;
@@ -111,9 +112,46 @@ button {
   cursor: pointer;
 }
 
-button:hover:not(:disabled) {
+button:hover:not(:disabled),
+.button-link:hover {
   border-color: #063f78;
   background: #063f78;
+}
+
+.button-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  text-align: center;
+  text-decoration: none;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.button-link:hover {
+  color: #fff;
+}
+
+.button-link--secondary {
+  background: #fff;
+  color: #0759a5;
+}
+
+.button-link--secondary:hover {
+  background: #e8f2fc;
+  color: #063f78;
+}
+
+.button-link-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.85rem;
+}
+
+.button-link-group .button-link {
+  margin: 0;
 }
 
 button:disabled {

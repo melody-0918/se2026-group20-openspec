@@ -4,8 +4,10 @@
 <body>
   <main>
     <h1>課堂搶答系統</h1>
-    <p><a href="{{ url_for('auth.login') }}">教師登入</a></p>
-    <p><a href="{{ url_for('activities.student_join_page') }}">學生加入課堂</a></p>
+    <p class="button-link-group">
+      <a class="button-link" href="{{ url_for('auth.login') }}">教師登入</a>
+      <a class="button-link button-link--secondary" href="{{ url_for('activities.student_join_page') }}">學生加入課堂</a>
+    </p>
   </main>
 </body>
 </html>
