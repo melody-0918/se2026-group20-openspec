@@ -9,7 +9,7 @@
 
 使用 Python 3.13、Flask app factory、Jinja、原生 JavaScript、SQLite，只在本機執行。`notes`、`activities`、`quiz` 各自以 Blueprint 掛載。activities 提供教師課程與課程清單關聯、課堂加入碼、學生加入證明、活動階段與狀態同步；notes 提供 Google Sheets 匯入與回填，並透過 `NOTES_COURSE_ACCESS` 與 activities 完成課程授權接線。quiz 提供按題號整組提交、成功重送、受理順位、教師與學生結果，以及 Notes 結算快照（`NOTES_ENDED_SNAPSHOT`）。CSV 匯出本身由組員 A 負責。
 
-Foundation 的 `list_available_catalogs(teacher_id)` 和 `get_catalog(teacher_id, import_id, import_version)` 提供固定版本題目結構；quiz 不直接讀 Notes 資料表。正式模式另使用 `get_course_catalog()` 取得題目及小題顯示文字；示範模式只顯示題號與小題標號。摘要欄位與題目結構見 [Foundation 規格](openspec/specs/app-foundation/spec.md)。正式講義可用 `GUIDED_NOTES_DEMO_CATALOG=0` 驗收，設為 `1` 則可用含題組與單題的示範清單，無需 Google 憑證。參照 [Notes 整合設計](openspec/changes/add-guided-notes-import-writeback/design.md)。教師登入後建立課程，從課程頁點選「匯入／管理講義」進入 notes；匯入完成後返回課程頁加入該講義版本，再建立課堂及活動；活動固定題目版本。正式模式只顯示該課程已匯入的講義版本。每間課堂各有獨立 6 碼加入碼。同堂正規化後同名組別共用 team，但各瀏覽器以 HttpOnly 加入證明 cookie 恢復原組別。教師可在課堂控制頁建立、開始或結束活動，同堂最多一個搶答中活動；學生約每秒輪詢，活動顯示順序為搶答中、最新建立的準備中、最近結束，皆無才等候。準備中學生可看固定版本題目，搶答中可填答。每題或題組須一次填妥所有答案，每小題不得空白且上限 200 字；同組成功重送會取代答案並重新排序，同次請求重試則不重複受理。教師可在頁面查看答案與順位，活動結束後檢視勝組並透過活動識別碼進入同課程 Notes 回填。學生搶答中只看到自己的送出狀態，結束後看到勝組答案及自己組答案／順位；關課後只顯示「課堂已結束」。quiz 寫入答案時在同一 SQLite 連線以 `BEGIN IMMEDIATE` 開啟交易，先呼叫 activities 的 `assert_submission_eligible(connection, classroom_id, activity_id, team_id, question_id)`，再在同一交易寫入；資格拒絕時不改變舊答案。活動結束及關閉課堂也使用 `BEGIN IMMEDIATE`，確保只有結束前受理的答案進入結果。相關介面與規則見 [活動 change 設計](openspec/changes/archive/2026-11-27-add-classroom-activity-phases/design.md)。
+Foundation 的 `list_available_catalogs(teacher_id)` 和 `get_catalog(teacher_id, import_id, import_version)` 提供固定版本題目結構；quiz 不直接讀 Notes 資料表。正式模式另使用 `get_course_catalog()` 取得題目及小題顯示文字；示範模式只顯示題號與小題標號。摘要欄位與題目結構見 [Foundation 規格](openspec/specs/app-foundation/spec.md)。正式講義可用 `GUIDED_NOTES_DEMO_CATALOG=0` 驗收，設為 `1` 則可用含題組與單題的示範清單，無需 Google 憑證。參照 [Notes 整合設計](openspec/changes/archive/2026-11-28-add-guided-notes-import-writeback/design.md)。教師登入後建立課程，從課程頁點選「匯入／管理講義」進入 notes；匯入完成後返回課程頁加入該講義版本，再建立課堂及活動；活動固定題目版本。正式模式只顯示該課程已匯入的講義版本。每間課堂各有獨立 6 碼加入碼。同堂正規化後同名組別共用 team，但各瀏覽器以 HttpOnly 加入證明 cookie 恢復原組別。教師可在課堂控制頁建立、開始或結束活動，同堂最多一個搶答中活動；教師課堂頁顯示各組在線人數（同一瀏覽器多分頁算 1 人，學生頁每秒心跳、4 秒無心跳視為離線、關頁主動通知離開；背景分頁被瀏覽器降頻時可能短暫顯示離線）。學生約每秒輪詢，活動顯示順序為搶答中、最新建立的準備中、最近結束，皆無才等候。準備中學生可看固定版本題目，搶答中可填答。每題或題組須一次填妥所有答案，每小題不得空白且上限 200 字；同組成功重送會取代答案並重新排序，同次請求重試則不重複受理。教師可在頁面查看答案與順位，活動結束後檢視勝組並透過活動識別碼進入同課程 Notes 回填。學生搶答中只看到自己的送出狀態，結束後看到勝組答案及自己組答案／順位；關課後只顯示「課堂已結束」。quiz 寫入答案時在同一 SQLite 連線以 `BEGIN IMMEDIATE` 開啟交易，先呼叫 activities 的 `assert_submission_eligible(connection, classroom_id, activity_id, team_id, question_id)`，再在同一交易寫入；資格拒絕時不改變舊答案。活動結束及關閉課堂也使用 `BEGIN IMMEDIATE`，確保只有結束前受理的答案進入結果。相關介面與規則見 [活動 change 設計](openspec/changes/archive/2026-11-27-add-classroom-activity-phases/design.md)。
 
 ## 環境變數與機敏資料
 
@@ -83,6 +83,30 @@ print([(question["display_number"], len(question["items"])) for question in ques
 課程授權已接通，可直接從活動課程頁進入 `/notes/courses/<course_id>` 匯入講義。分別用單題範本副本和移動過表頭、欄位與題數的題組講義副本匯入、預覽及保存。活動結束後，教師課堂頁會顯示活動識別碼及該課程 Notes 入口；輸入活動識別碼後核對預覽，再確認回填。畫面顯示回讀確認後，在 Google Sheets 核對格位、答案、標號與格式。來源移動或內容變動時先檢查更新後的預覽，無法與固定版本配對時依提示重新匯入。
 
 `pytest` 的 Sheets 與結算測試使用替身。`NOTES_COURSE_ACCESS` 由 activities 註冊；`NOTES_ENDED_SNAPSHOT` 由 `create_app` 註冊為 quiz 的 `get_ended_snapshot(teacher_id, activity_id)` adapter。真正的 Google Sheets 登入、讀寫與人工驗收須另外執行。
+
+## 教師 Google 登入
+
+教師可在登入頁按「使用 Google 登入」，以 Google 帳號登入；帳號密碼登入仍保留，作為示範模式與備援。學生不需要 Google 帳號。
+
+1. 在 Google Cloud Console 建立 OAuth 用戶端，類型選「Web application」，範圍只需 `openid`、`email`、`profile`。
+2. 「已授權的重新導向 URI」加入以下兩個網址：
+   - `http://127.0.0.1:5000/auth/google/callback`
+   - `http://localhost:5000/auth/google/callback`
+3. 下載 client JSON，放在 repo 外，並在啟動伺服器的 cmd 視窗設定路徑（以下為占位範例）：
+
+```bat
+set "GUIDED_NOTES_GOOGLE_WEB_CLIENT_SECRETS=C:\private\google-web-client.json"
+python -m flask --app guided_notes:create_app init-db
+python -m flask --app guided_notes:create_app run
+```
+
+既有資料庫須重新執行 `init-db`，以建立 Google 身分與登入嘗試資料表；既有資料不受影響。請以 `http://127.0.0.1:5000` 或 `http://localhost:5000` 開啟網站，兩者的登入狀態互不相通。未設定環境變數、檔案不存在、檔案位於 repo 內或使用其他網址時，Google 按鈕會停用並說明原因。
+
+- 教師以 Google 驗證後的帳號識別（`sub`），不以 email 判斷；第一次登入會建立新教師，之後回到同一位教師。
+- 由 Google 登入建立的教師不能用帳號密碼登入；`create-teacher` 不接受以 `google:` 開頭的帳號。
+- 登出只登出本系統，不會登出 Google，也不影響同一瀏覽器的學生加入紀錄。
+- Google 登入不等於取得 Google Sheets 權限；Notes 仍使用上一節的 `NOTES_GOOGLE_*` 授權方式。
+- `pytest` 以替身取代 Google 的 token 交換與 ID token 驗證，不連網、不需要真實憑證。
 
 ## 開發流程
 

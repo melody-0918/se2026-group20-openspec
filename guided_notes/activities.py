@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import sqlite3
+import time
 import uuid
 from contextlib import contextmanager
 
@@ -18,6 +20,14 @@ from .notes import get_catalog, get_course_catalog, list_available_catalogs, lis
 bp = Blueprint("activities", __name__)
 PROOF_COOKIE = "guided_notes_join_proof"
 JOIN_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+PRESENCE_PAGE_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+PRESENCE_TIMEOUT_MS = 4_000
+PRESENCE_RETENTION_MS = 120_000
+
+
+def presence_now_ms() -> int:
+    """Return server epoch time in milliseconds; replaceable in deterministic tests."""
+    return time.time_ns() // 1_000_000
 
 
 def _id() -> str:
@@ -246,6 +256,95 @@ def student_state(token: str | None) -> dict:
     return result
 
 
+def _presence_proof(connection: sqlite3.Connection, token: str | None, classroom_id: str, page_id: str):
+    if not token:
+        raise AppError("STUDENT_PROOF_INVALID", "加入證明無效或已失效。", 401)
+    if not isinstance(page_id, str) or not PRESENCE_PAGE_ID.fullmatch(page_id):
+        raise AppError("PRESENCE_PAGE_ID_INVALID", "分頁識別格式無效。", 400)
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    proof = connection.execute(
+        """SELECT p.id, p.classroom_id, p.team_id, cl.status AS classroom_status
+           FROM student_proofs p JOIN classrooms cl ON cl.id = p.classroom_id
+           JOIN teams t ON t.id = p.team_id AND t.classroom_id = p.classroom_id
+           WHERE p.token_hash = ? AND p.revoked_at IS NULL""",
+        (token_hash,),
+    ).fetchone()
+    if proof is None:
+        raise AppError("STUDENT_PROOF_INVALID", "加入證明無效或已失效。", 401)
+    if proof["classroom_id"] != classroom_id:
+        raise _not_found()
+    if proof["classroom_status"] != "open":
+        raise AppError("CLASSROOM_CLOSED", "課堂已結束。", 409)
+    return proof
+
+
+def record_presence_heartbeat(token: str | None, classroom_id: str, page_id: str) -> None:
+    connection = get_db()
+    proof = _presence_proof(connection, token, classroom_id, page_id)
+    now_ms = presence_now_ms()
+    connection.execute(
+        """INSERT INTO classroom_presence_pages(proof_id, page_id, last_seen_ms, departed_until_ms)
+           VALUES (?, ?, ?, NULL)
+           ON CONFLICT(proof_id, page_id) DO UPDATE SET
+             last_seen_ms = excluded.last_seen_ms,
+             departed_until_ms = NULL
+           WHERE classroom_presence_pages.departed_until_ms IS NULL
+              OR classroom_presence_pages.departed_until_ms <= excluded.last_seen_ms""",
+        (proof["id"], page_id, now_ms),
+    )
+    connection.commit()
+
+
+def record_presence_leave(token: str | None, classroom_id: str, page_id: str) -> None:
+    connection = get_db()
+    proof = _presence_proof(connection, token, classroom_id, page_id)
+    now_ms = presence_now_ms()
+    connection.execute(
+        """INSERT INTO classroom_presence_pages(proof_id, page_id, last_seen_ms, departed_until_ms)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(proof_id, page_id) DO UPDATE SET
+             departed_until_ms = MAX(COALESCE(classroom_presence_pages.departed_until_ms, 0), excluded.departed_until_ms)""",
+        (proof["id"], page_id, now_ms, now_ms + PRESENCE_RETENTION_MS),
+    )
+    connection.commit()
+
+
+def _classroom_presence_counts(connection: sqlite3.Connection, classroom_id: str, now_ms: int) -> list[dict]:
+    rows = connection.execute(
+        """SELECT t.id AS team_id, t.name AS team_name,
+                  COUNT(DISTINCT CASE
+                    WHEN cl.status = 'open'
+                     AND pg.last_seen_ms >= ?
+                     AND (pg.departed_until_ms IS NULL OR pg.departed_until_ms <= ?)
+                    THEN p.id END) AS online_count
+           FROM classrooms cl
+           JOIN teams t ON t.classroom_id = cl.id
+           LEFT JOIN student_proofs p
+             ON p.classroom_id = cl.id AND p.team_id = t.id AND p.revoked_at IS NULL
+           LEFT JOIN classroom_presence_pages pg ON pg.proof_id = p.id
+           WHERE cl.id = ?
+           GROUP BY t.id, t.name
+           ORDER BY t.rowid""",
+        (now_ms - PRESENCE_TIMEOUT_MS, now_ms, classroom_id),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def classroom_presence_counts(classroom_id: str, *, clean_expired: bool = False) -> list[dict]:
+    connection = get_db()
+    now_ms = presence_now_ms()
+    if clean_expired:
+        connection.execute(
+            """DELETE FROM classroom_presence_pages
+               WHERE proof_id IN (SELECT id FROM student_proofs WHERE classroom_id = ?)
+                 AND ((departed_until_ms IS NOT NULL AND departed_until_ms <= ?)
+                   OR (departed_until_ms IS NULL AND last_seen_ms < ?))""",
+            (classroom_id, now_ms, now_ms - PRESENCE_RETENTION_MS - PRESENCE_TIMEOUT_MS),
+        )
+        connection.commit()
+    return _classroom_presence_counts(connection, classroom_id, now_ms)
+
+
 def create_activity(teacher_id: int, classroom_id: str, import_id: str, import_version: str, title: str | None = None) -> str:
     _require_teacher_id(teacher_id)
     connection = get_db()
@@ -444,7 +543,8 @@ def teacher_classroom(classroom_id):
         return redirect(url_for("auth.login"))
     classroom = _teacher_classroom_data(teacher_id, classroom_id)
     catalogs = list_course_catalogs(teacher_id, classroom["course_id"])
-    return render_template("activities_classroom.html", classroom=classroom, catalogs=catalogs)
+    presence = classroom_presence_counts(classroom_id)
+    return render_template("activities_classroom.html", classroom=classroom, catalogs=catalogs, presence=presence)
 
 
 @bp.post("/teacher/classrooms/<classroom_id>/activities")
@@ -480,6 +580,36 @@ def teacher_state_api(classroom_id):
     classroom = _owned_classroom(get_db(), classroom_id, teacher_id)
     activity = _selected_activity(get_db(), classroom_id)
     return jsonify(_teacher_state(classroom, activity))
+
+
+@bp.get("/api/classrooms/<classroom_id>/presence")
+def teacher_presence_api(classroom_id):
+    teacher_id = session.get("teacher_id")
+    if not teacher_id:
+        raise AppError("TEACHER_REQUIRED", "請先登入教師帳號。", 401)
+    classroom = _owned_classroom(get_db(), classroom_id, teacher_id)
+    return jsonify({"classroom_id": classroom_id,
+                    "teams": classroom_presence_counts(classroom_id, clean_expired=True)})
+
+
+def _presence_form_page_id() -> str:
+    if set(request.form.keys()) != {"csrf_token", "page_id"}:
+        raise AppError("PRESENCE_REQUEST_INVALID", "在線狀態請求欄位無效。", 400)
+    return request.form.get("page_id", "")
+
+
+@bp.post("/api/classrooms/<classroom_id>/presence/heartbeat")
+def student_presence_heartbeat(classroom_id):
+    page_id = _presence_form_page_id()
+    record_presence_heartbeat(request.cookies.get(PROOF_COOKIE), classroom_id, page_id)
+    return jsonify({"ok": True})
+
+
+@bp.post("/api/classrooms/<classroom_id>/presence/leave")
+def student_presence_leave(classroom_id):
+    page_id = _presence_form_page_id()
+    record_presence_leave(request.cookies.get(PROOF_COOKIE), classroom_id, page_id)
+    return jsonify({"ok": True})
 
 
 def _teacher_state(classroom, activity):
