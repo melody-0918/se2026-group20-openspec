@@ -42,9 +42,12 @@
 
 匯入與回填 MUST 檢查教師、有效授權及來源操作所需權限。Google 教師 SHALL 透過與登入身分相符的個別 Sheets 授權讀寫兩入口及既有講義；Picker SHALL 使用與該教師身分相符的另一組窄權限授權。Refresh token 及授權秘密 MUST 保留於伺服器。帳密教師 SHALL 以既有本機 Desktop 授權使用貼連結匯入及回填。（D04、D15、D20、D21）
 
+系統不得在一般請求中啟動 Google 登入，或將機敏授權資料顯示在回應中。教師明確發起的專用授權請求才可導向 Google。經驗證的 Picker 專用端點僅向當前教師的選檔元件交付窄權限、短效的 Picker access token，回應 MUST 禁止快取。Sheets access token、refresh token、OAuth client secret 及加密金鑰 MUST 留在伺服器端。
+
 #### Scenario: 授權失效或存取遭拒
 - **WHEN** 教師請求匯入或回填，但 Sheets 授權已失效，或 Google 帳號沒有相應來源權限
 - **THEN** 系統停止操作，區分重新連接本人授權、重新執行 Desktop 授權及來源權限不足，並等教師採取明確動作後再續行
+- **AND** 一般匯入或回填請求不會啟動 Google 登入，通知只顯示操作指引
 
 #### Scenario: Google 教師的 Picker 或 Sheets 授權各自有效
 - **WHEN** Google 教師使用雲端選檔、貼連結或既有回填，且該操作所需的本人授權仍有效
