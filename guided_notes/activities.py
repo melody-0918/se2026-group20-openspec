@@ -175,7 +175,25 @@ def _normalize_team_name(name: str) -> tuple[str, str]:
     return display, display.casefold()
 
 
-def join_classroom(join_code: str, team_name: str) -> tuple[str, str]:
+def _current_classroom_proof(connection: sqlite3.Connection, token: str | None, classroom_id: str):
+    """Return the browser's valid proof for this classroom, or None for any other or invalid proof."""
+    if not token:
+        return None
+    return connection.execute(
+        """SELECT t.name AS team_name, t.name_key FROM student_proofs p
+           JOIN teams t ON t.id = p.team_id AND t.classroom_id = p.classroom_id
+           WHERE p.token_hash = ? AND p.revoked_at IS NULL AND p.classroom_id = ?""",
+        (hashlib.sha256(token.encode()).hexdigest(), classroom_id),
+    ).fetchone()
+
+
+def join_classroom(join_code: str, team_name: str, current_token: str | None = None) -> tuple[str | None, str]:
+    """Join an open classroom; returns (None, classroom_id) when the browser resumes its team.
+
+    SpecKit Issue #17 (minimal): a browser holding a valid proof for this open
+    classroom keeps that team. Only token hashes are stored, so a resumed join
+    returns no token and the caller keeps the browser's existing cookie.
+    """
     display, name_key = _normalize_team_name(team_name)
     connection = get_db()
     token = secrets.token_urlsafe(32)
@@ -185,6 +203,12 @@ def join_classroom(join_code: str, team_name: str) -> tuple[str, str]:
         ).fetchone()
         if classroom is None:
             raise AppError("CLASSROOM_NOT_JOINABLE", "課堂不存在或已結束，無法加入。", 404)
+        current = _current_classroom_proof(connection, current_token, classroom["id"])
+        if current is not None:
+            if current["name_key"] == name_key:
+                return None, classroom["id"]
+            raise AppError("TEAM_ALREADY_JOINED",
+                           f"此瀏覽器已加入本課堂的「{current['team_name']}」，不能改加入其他組別。", 409)
         team = connection.execute(
             "SELECT id FROM teams WHERE classroom_id = ? AND name_key = ?", (classroom["id"], name_key)
         ).fetchone()
@@ -645,9 +669,11 @@ def student_join_page():
 
 @bp.post("/join")
 def student_join():
-    token, _classroom_id = join_classroom(request.form.get("join_code", ""), request.form.get("team_name", ""))
+    token, _classroom_id = join_classroom(request.form.get("join_code", ""), request.form.get("team_name", ""),
+                                          request.cookies.get(PROOF_COOKIE))
     response = make_response(redirect(url_for("activities.student_page")))
-    response.set_cookie(PROOF_COOKIE, token, httponly=True, samesite="Lax", secure=bool(request.is_secure), path="/")
+    if token is not None:
+        response.set_cookie(PROOF_COOKIE, token, httponly=True, samesite="Lax", secure=bool(request.is_secure), path="/")
     return response
 
 

@@ -397,3 +397,222 @@ def test_preparing_end_yields_no_winner_results_csv_and_skipped_writeback(app, c
     confirm = _post(client, "writeback/confirm", activity_id=activity, preview_id=review["preview_id"])
     assert confirm.json["writeback_review"]["status"] == "verified"
     assert sheets.writes == writes_before
+
+
+# align-speckit-confirmed-rules: SpecKit Issue #19 C1-A classroom writeback preview button
+
+def _writeback_preview_forms(page):
+    return re.findall(
+        r'<form class="writeback-preview-form" method="post" action="([^"]+)"[^>]*>'
+        r'<input type="hidden" name="csrf_token" value="([^"]+)">'
+        r'<input type="hidden" name="activity_id" value="([^"]+)"><button>預覽回填講義</button></form>',
+        page,
+    )
+
+
+def test_writeback_preview_button_only_on_ended_activities_and_keeps_existing_entry(app):
+    owner = teacher(app, "teacher")
+    course, room, _ = setup_catalog(app, owner)
+    with app.app_context():
+        ended = activities.create_activity(owner, room, "demo-guided-notes", "1", "已結束活動")
+        activities.end_activity(owner, room, ended)
+        active = activities.create_activity(owner, room, "demo-guided-notes", "1", "搶答中活動")
+        activities.start_activity(owner, room, active)
+    client = app.test_client()
+    _login(client, owner)
+    page = client.get(f"/activities/teacher/classrooms/{room}").get_data(as_text=True)
+    assert _writeback_preview_forms(page) == [(f"/notes/courses/{course}/writeback/preview", "rules-csrf", ended)]
+    assert active not in [form[2] for form in _writeback_preview_forms(page)]
+    assert f"活動識別碼：{ended}" in page and f"活動識別碼：{active}" not in page
+    assert f'href="/notes/courses/{course}">回填至此課程的 Guided Notes</a>' in page
+
+    with app.app_context():
+        preparing_room = activities.create_classroom(owner, course, "準備中課堂")
+        activities.create_activity(owner, preparing_room, "demo-guided-notes", "1")
+    preparing = client.get(f"/activities/teacher/classrooms/{preparing_room}").get_data(as_text=True)
+    assert _writeback_preview_forms(preparing) == [] and "預覽回填講義" not in preparing
+
+
+def test_writeback_preview_button_posts_to_notes_preview_and_skips_no_winner(app, client, notes_case):
+    teacher_id, _, sheets = notes_case
+    version = _save(client)
+    app.config["NOTES_ENDED_SNAPSHOT"] = quiz.get_ended_snapshot
+    with app.app_context():
+        activities.add_course_catalog(teacher_id, "course", **version)
+        room = activities.create_classroom(teacher_id, "course", "預覽按鈕課堂")
+        code = get_db().execute("SELECT join_code FROM classrooms WHERE id=?", (room,)).fetchone()[0]
+        token, _ = activities.join_classroom(code, "Alpha")
+        activity = activities.create_activity(teacher_id, room, **version)
+        activities.start_activity(teacher_id, room, activity)
+        questions = quiz._question_map(quiz._activity(get_db(), activity))
+        first = questions[0]
+        quiz.submit_answer(room, activity, _team_id(token), first["question_id"], str(uuid.uuid4()),
+                           {item["item_id"]: f"答案{index}" for index, item in enumerate(first["items"], 1)})
+        activities.end_activity(teacher_id, room, activity)
+
+    page = client.get(f"/activities/teacher/classrooms/{room}").get_data(as_text=True)
+    [(action, csrf_value, activity_id)] = _writeback_preview_forms(page)
+    assert activity_id == activity
+    writes_before = list(sheets.writes)
+    response = client.post(action, data={"csrf_token": csrf_value, "activity_id": activity_id})
+    text = response.get_data(as_text=True)
+    assert response.status_code == 200 and response.mimetype == "text/html"
+    assert f'name="activity_id" required value="{activity}"' in text
+    assert f'<input type="hidden" name="activity_id" value="{activity}">' in text
+    assert f"略過 {len(questions) - 1} 題無勝組題目。" in text
+    assert "答案1" in text
+    assert sheets.writes == writes_before
+
+
+# align-speckit-confirmed-rules: SpecKit Issue #18 unknown submission outcome
+
+def test_unknown_submission_student_template_retries_the_original_submission(app):
+    owner = teacher(app, "teacher")
+    _, _, code = setup_catalog(app, owner)
+    with app.app_context():
+        token, _ = activities.join_classroom(code, "Alpha")
+    student = app.test_client()
+    student.set_cookie(activities.PROOF_COOKIE, token)
+    page = student.get("/activities/student").get_data(as_text=True)
+    assert "const SUBMIT_TIMEOUT_MS=10000;" in page
+    assert "const SUBMIT_UNKNOWN_MESSAGE='無法確認是否送出成功，請按『重試』';" in page
+    assert "const SUBMIT_ENDED_UNKNOWN_MESSAGE='活動已結束；是否送出以本題結果的『你的答案』為準';" in page
+    assert "new AbortController()" in page and "signal:controller.signal" in page
+    assert "form.pendingSubmission?'重試':'送出答案'" in page
+    # Only a missing pending submission reads the fields and gets a new submission id.
+    assert ("if(!form.pendingSubmission){const answers={};for(const input of form.querySelectorAll('input'))"
+            "answers[input.name]=input.value;form.pendingSubmission={activityId:loadedActivity,"
+            "payload:{question_id:form.dataset.question,submission_id:crypto.randomUUID(),answers}};}") in page
+    assert "body:JSON.stringify(pending.payload)" in page
+    assert ("if(response.status>=400&&response.status<500&&body&&body.error&&typeof body.error.message==='string')"
+            "return {outcome:'rejected',message:body.error.message};") in page
+    assert "return {outcome:'unknown'};" in page and "catch(_){return {outcome:'unknown'};}" in page
+    assert "settleUnknownSubmissionsOnEnd();" in page
+
+
+def test_unknown_submission_retry_with_original_id_is_replayed_not_reaccepted(app):
+    owner = teacher(app, "teacher")
+    _, room, code = setup_catalog(app, owner)
+    with app.app_context():
+        token, _ = activities.join_classroom(code, "Alpha")
+        activity = activities.create_activity(owner, room, "demo-guided-notes", "1")
+        activities.start_activity(owner, room, activity)
+    student = app.test_client()
+    with student.session_transaction() as session:
+        session["csrf_token"] = "student-csrf"
+    student.set_cookie(activities.PROOF_COOKIE, token)
+    url = f"/quiz/api/classrooms/{room}/activities/{activity}/submissions"
+    original = {"question_id": "demo-q-02", "submission_id": "original-id", "answers": {"demo-q-02-item-1": "原答案"}}
+
+    def send(payload):
+        return student.post(url, json=payload, headers={"X-CSRF-Token": "student-csrf"})
+
+    first = send(original)
+    assert first.status_code == 200 and first.json["replayed"] is False
+    retry = send(original)
+    assert retry.json == {**first.json, "replayed": True}
+
+    newer = send({**original, "submission_id": "newer-id", "answers": {"demo-q-02-item-1": "新內容"}})
+    assert newer.status_code == 200 and newer.json["accepted_sequence"] > first.json["accepted_sequence"]
+    late_retry = send(original)
+    assert late_retry.json == {**first.json, "replayed": True}
+    with app.app_context():
+        current = get_db().execute(
+            """SELECT s.submission_id, a.text FROM quiz_submissions s JOIN quiz_answers a ON a.submission_pk=s.id
+               WHERE s.activity_id=? AND s.question_id='demo-q-02' AND s.is_current=1""", (activity,)
+        ).fetchall()
+        assert [tuple(row) for row in current] == [("newer-id", "新內容")]
+        activities.end_activity(owner, room, activity)
+    after_end = send(original)
+    assert after_end.status_code == 200 and after_end.json == {**first.json, "replayed": True}
+
+    reused = send({**original, "answers": {"demo-q-02-item-1": "編輯中的文字"}})
+    assert reused.status_code == 409 and reused.json["error"]["code"] == "SUBMISSION_ID_REUSED"
+
+
+# align-speckit-confirmed-rules: SpecKit Issue #17 (minimal) one team per browser per open classroom
+
+def _student_join(client, code, team_name):
+    with client.session_transaction() as session:
+        session["csrf_token"] = "join-csrf"
+    return client.post("/activities/join", data={"csrf_token": "join-csrf", "join_code": code, "team_name": team_name})
+
+
+def _join_counts(room):
+    db = get_db()
+    return (
+        db.execute("SELECT COUNT(*) FROM teams WHERE classroom_id=?", (room,)).fetchone()[0],
+        db.execute("SELECT COUNT(*) FROM student_proofs WHERE classroom_id=?", (room,)).fetchone()[0],
+        db.execute("SELECT state_version FROM classrooms WHERE id=?", (room,)).fetchone()[0],
+    )
+
+
+def test_same_browser_other_team_in_same_classroom_is_rejected(app):
+    owner = teacher(app, "teacher")
+    _, room, code = setup_catalog(app, owner)
+    browser = app.test_client()
+    assert _student_join(browser, code, "甲組").status_code == 302
+    proof = browser.get_cookie(activities.PROOF_COOKIE).value
+    with app.app_context():
+        before = _join_counts(room)
+
+    rejected = _student_join(browser, code.lower(), "乙組")
+    text = rejected.get_data(as_text=True)
+    assert rejected.status_code == 409 and rejected.mimetype == "text/html"
+    assert "TEAM_ALREADY_JOINED" in text and "此瀏覽器已加入本課堂的「甲組」，不能改加入其他組別。" in text
+    assert 'href="/activities/student"' in text and "返回學生頁" in text and "返回學生加入頁" not in text
+    assert "Set-Cookie" not in rejected.headers
+    assert browser.get_cookie(activities.PROOF_COOKIE).value == proof
+    with app.app_context():
+        assert _join_counts(room) == before
+        assert get_db().execute("SELECT COUNT(*) FROM teams WHERE name_key=?", ("乙組",)).fetchone()[0] == 0
+    assert browser.get("/activities/api/student/state").json["team_name"] == "甲組"
+
+
+def test_same_browser_same_team_in_same_classroom_resumes_without_new_proof(app):
+    owner = teacher(app, "teacher")
+    _, room, code = setup_catalog(app, owner)
+    browser = app.test_client()
+    assert _student_join(browser, code, "Team Alpha").status_code == 302
+    proof = browser.get_cookie(activities.PROOF_COOKIE).value
+    with app.app_context():
+        before = _join_counts(room)
+
+    resumed = _student_join(browser, f" {code.lower()} ", "  team   ALPHA ")
+    assert resumed.status_code == 302 and resumed.headers["Location"].endswith("/activities/student")
+    assert "Set-Cookie" not in resumed.headers
+    assert browser.get_cookie(activities.PROOF_COOKIE).value == proof
+    with app.app_context():
+        assert _join_counts(room) == before
+    assert browser.get("/activities/api/student/state").json["team_name"] == "Team Alpha"
+
+
+def test_same_browser_rule_ignores_invalid_or_other_classroom_proofs(app, monkeypatch):
+    owner = teacher(app, "teacher")
+    course, room, code = setup_catalog(app, owner)
+    forged = app.test_client()
+    forged.set_cookie(activities.PROOF_COOKIE, "forged-proof")
+    joined = _student_join(forged, code, "甲組")
+    assert joined.status_code == 302 and "Set-Cookie" in joined.headers
+    assert forged.get_cookie(activities.PROOF_COOKIE).value != "forged-proof"
+    assert forged.get("/activities/api/student/state").json["team_name"] == "甲組"
+
+    with app.app_context():
+        other_room = activities.create_classroom(owner, course, "另一間課堂")
+        other_code = get_db().execute("SELECT join_code FROM classrooms WHERE id=?", (other_room,)).fetchone()[0]
+    other = _student_join(forged, other_code, "乙組")
+    assert other.status_code == 302 and "Set-Cookie" in other.headers
+    assert forged.get("/activities/api/student/state").json["classroom_id"] == other_room
+
+    browser = app.test_client()
+    assert _student_join(browser, code, "甲組").status_code == 302
+    old_proof = browser.get_cookie(activities.PROOF_COOKIE).value
+    with app.app_context():
+        activities.close_classroom(owner, room)
+        _fixed_code(monkeypatch, code)
+        new_room = activities.create_classroom(owner, course, "重用加入碼的新課堂")
+    reused = _student_join(browser, code, "乙組")
+    assert reused.status_code == 302 and "Set-Cookie" in reused.headers
+    assert browser.get_cookie(activities.PROOF_COOKIE).value != old_proof
+    state = browser.get("/activities/api/student/state").json
+    assert (state["classroom_id"], state["team_name"]) == (new_room, "乙組")

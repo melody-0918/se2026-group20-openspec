@@ -58,6 +58,10 @@ def create_app(test_config: dict | None = None) -> Flask:
                 else:
                     return_url = url_for("activities.teacher_courses")
                     return_label = "返回課程列表"
+        elif error.code == "TEAM_ALREADY_JOINED":
+            # SpecKit Issue #17 (minimal): the browser still holds its original team.
+            return_url = url_for("activities.student_page")
+            return_label = "返回學生頁"
         elif endpoint in {"activities.student_join", "activities.student_join_page", "activities.student_page"}:
             return_url = url_for("activities.student_join_page")
             return_label = "返回學生加入頁"
