@@ -1,15 +1,18 @@
 <!doctype html>
 <html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>學生課堂</title><link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}"></head>
 <body><main><h1>學生課堂</h1>
-{% if state.classroom_ended %}<p id="classroom-ended">課堂已結束</p>{% else %}
+{% if state.classroom_ended %}<p id="classroom-ended">課堂已結束</p><p><a id="join-another-classroom" class="button-link button-link--secondary" href="{{ url_for('activities.student_join_page') }}">加入其他課堂</a></p>{% else %}
 <p>課堂：<span>{{ state.classroom_name }}</span></p><p>組別：<span>{{ state.team_name }}</span></p>
 <section id="activity"><h2 id="activity-name">{{ state.activity.name if state.activity else '' }}</h2>
 <p>階段：<span id="activity-phase">{{ {'preparing':'準備中','active':'搶答中','ended':'已結束'}[state.activity.phase] if state.activity else '等候活動' }}</span></p>
 <div id="activity-content"></div><div id="status-area" aria-live="polite"></div></section>
-<p id="waiting" {% if state.activity %}hidden{% endif %}>等候教師開始活動</p>{% endif %}
+<p id="waiting" {% if state.activity %}hidden{% endif %}>等候教師開始活動</p>
+<section id="history" hidden><h2>本堂歷史結果</h2><div id="history-list"></div></section>{% endif %}
 </main>
 {% if not state.classroom_ended %}<script>
 const stateUrl={{ url_for('quiz.student_quiz_state')|tojson }};
+const historyUrl={{ url_for('quiz.student_history_api')|tojson }};
+const joinPageUrl={{ url_for('activities.student_join_page')|tojson }};
 const csrf={{ csrf_token()|tojson }};
 const presenceHeartbeatUrl={{ url_for('activities.student_presence_heartbeat', classroom_id=state.classroom_id)|tojson }};
 const presenceLeaveUrl={{ url_for('activities.student_presence_leave', classroom_id=state.classroom_id)|tojson }};
@@ -18,6 +21,10 @@ let appliedVersion={{ state.state_version }};
 let nextRequestSequence=0, appliedRequestSequence=0, pollInFlight=false;
 const content=document.getElementById('activity-content');
 const phaseLabels={preparing:'準備中',active:'搶答中',ended:'已結束'};
+let nextHistorySequence=0, appliedHistorySequence=0, historyVersion=null;
+function showClassroomEnded(){const link=Object.assign(document.createElement('a'),{id:'join-another-classroom',className:'button-link button-link--secondary',href:joinPageUrl,textContent:'加入其他課堂'});const linkLine=document.createElement('p');linkLine.append(link);document.querySelector('main').replaceChildren(Object.assign(document.createElement('h1'),{textContent:'學生課堂'}),Object.assign(document.createElement('p'),{id:'classroom-ended',textContent:'課堂已結束'}),linkLine);}
+function renderHistory(data){const section=document.getElementById('history');const list=document.getElementById('history-list');if(!section||!list)return;list.replaceChildren();for(const activity of data.activities||[]){const block=document.createElement('article');block.append(Object.assign(document.createElement('h3'),{textContent:activity.name}));for(const q of activity.questions){const winnerAnswers=(q.winner?.answers||[]).map(a=>a.text).join('／')||'無答案';const myAnswers=(q.mine?.answers||[]).map(a=>a.text).join('／')||'未送出';block.append(Object.assign(document.createElement('p'),{textContent:`題號 ${q.display_number} 勝組：${q.winner?.team_name||'無'}（${winnerAnswers}）；你的答案：${myAnswers}；你的順位：${q.mine?.rank??'未送出'}`}));}list.append(block);}section.hidden=!list.children.length;}
+async function refreshHistory(version){if(historyVersion===version)return;const sequence=++nextHistorySequence;try{const response=await fetch(historyUrl,{cache:'no-store'});if(!response.ok)return;const data=await response.json();if(sequence<=appliedHistorySequence)return;appliedHistorySequence=sequence;if(data.classroom_ended){showClassroomEnded();return;}historyVersion=version;renderHistory(data);}catch(_){}}
 function applyActivitiesVersion(s){if(s.state_version<=appliedVersion)return s.state_version===appliedVersion;appliedVersion=s.state_version;return true;}
 async function loadContent(id){if(!id||loadedActivity===id)return;loadedActivity=id;content.replaceChildren();
  const response=await fetch({{ url_for('quiz.student_activity_content',activity_id='ACTIVITY')|tojson }}.replace('ACTIVITY',encodeURIComponent(id)),{cache:'no-store'});if(!response.ok)return;loadedContent=await response.json();
@@ -38,8 +45,8 @@ async function refresh(){if(pollInFlight)return;pollInFlight=true;const requestS
  ]);if(!quizResponse.ok)return;const d=await quizResponse.json();const activityState=classroomResponse.ok?await classroomResponse.json():null;
  if(requestSequence<=appliedRequestSequence)return;appliedRequestSequence=requestSequence;
  const freshActivityState=activityState&&applyActivitiesVersion(activityState)?activityState:null;
- if(d.classroom_ended||freshActivityState?.classroom_ended){document.querySelector('main').replaceChildren(Object.assign(document.createElement('h1'),{textContent:'學生課堂'}),Object.assign(document.createElement('p'),{textContent:'課堂已結束'}));return;}
- const name=document.getElementById('activity-name');const phaseText=document.getElementById('activity-phase');if(d.activity_id!==loadedActivity){loadedActivity=null;phase=d.phase;loadedContent=null;name.textContent='';await loadContent(d.activity_id);}if(freshActivityState?.activity?.id===d.activity_id){name.textContent=freshActivityState.activity.name;phaseText.textContent=phaseLabels[freshActivityState.activity.phase]||freshActivityState.activity.phase;}else if(d.activity_id){phaseText.textContent=phaseLabels[d.phase]||d.phase||'';}else{name.textContent='';phaseText.textContent='等候活動';}if(d.phase!==phase)setPhase(d.phase);document.getElementById('waiting').hidden=!!d.activity_id;renderStatus(d);
+ if(d.classroom_ended||freshActivityState?.classroom_ended){showClassroomEnded();return;}
+ const name=document.getElementById('activity-name');const phaseText=document.getElementById('activity-phase');if(d.activity_id!==loadedActivity){loadedActivity=null;phase=d.phase;loadedContent=null;name.textContent='';await loadContent(d.activity_id);}if(freshActivityState?.activity?.id===d.activity_id){name.textContent=freshActivityState.activity.name;phaseText.textContent=phaseLabels[freshActivityState.activity.phase]||freshActivityState.activity.phase;}else if(d.activity_id){phaseText.textContent=phaseLabels[d.phase]||d.phase||'';}else{name.textContent='';phaseText.textContent='等候活動';}if(d.phase!==phase)setPhase(d.phase);document.getElementById('waiting').hidden=!!d.activity_id;renderStatus(d);refreshHistory(appliedVersion);
  }catch(_){}finally{pollInFlight=false;}}
 refresh();setInterval(refresh,1000);
 let presencePageId=crypto.randomUUID();
