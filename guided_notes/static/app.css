@@ -179,13 +179,15 @@ main > ul {
   list-style: none;
 }
 
-form[action$="/close"] button {
+form[action$="/close"] button,
+#notes-delete-confirm button {
   border-color: #a61b1b;
   background: #fff;
   color: #8b1717;
 }
 
-form[action$="/close"] button:hover:not(:disabled) {
+form[action$="/close"] button:hover:not(:disabled),
+#notes-delete-confirm button:hover:not(:disabled) {
   border-color: #741313;
   background: #fff1f0;
   color: #741313;

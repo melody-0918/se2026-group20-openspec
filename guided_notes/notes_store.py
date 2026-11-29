@@ -8,13 +8,86 @@ from .errors import AppError
 from .notes_format import catalog_questions
 
 
+_SELECTABLE_VERSION = """NOT EXISTS (
+    SELECT 1 FROM notes_deleted_imports d
+    WHERE d.teacher_id = v.teacher_id AND d.course_id = v.course_id AND d.import_id = v.import_id
+)"""
+
+
 def teacher_versions(teacher_id: int, course_id: str | None = None) -> list:
-    statement = "SELECT * FROM notes_versions WHERE teacher_id = ?"
+    statement = f"SELECT v.* FROM notes_versions v WHERE v.teacher_id = ? AND {_SELECTABLE_VERSION}"
     parameters = [teacher_id]
     if course_id is not None:
-        statement += " AND course_id = ?"
+        statement += " AND v.course_id = ?"
         parameters.append(course_id)
     return get_db().execute(statement + " ORDER BY title, import_id, import_version DESC", parameters).fetchall()
+
+
+def _import_is_deleted(connection, teacher_id: int, course_id: str, import_id: str) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM notes_deleted_imports WHERE teacher_id = ? AND course_id = ? AND import_id = ?",
+        (teacher_id, course_id, import_id),
+    ).fetchone() is not None
+
+
+def require_selectable_import(connection, teacher_id: int, course_id: str, import_id: str) -> None:
+    if _import_is_deleted(connection, teacher_id, course_id, import_id):
+        raise AppError("CATALOG_DELETED", "此講義已移除，請重新整理並選擇其他講義。", 409)
+
+
+def import_versions_for_deletion(teacher_id: int, course_id: str, import_id: str) -> list:
+    return get_db().execute(
+        """SELECT v.title, v.import_version, v.spreadsheet_id, v.sheet_id FROM notes_versions v
+           JOIN courses c ON c.id = v.course_id AND c.teacher_id = v.teacher_id
+           WHERE v.teacher_id = ? AND v.course_id = ? AND v.import_id = ? ORDER BY v.import_version DESC""",
+        (teacher_id, course_id, import_id),
+    ).fetchall()
+
+
+def delete_import(teacher_id: int, course_id: str, import_id: str, confirmed_versions: list[int]) -> None:
+    """Record deletion without changing the version rows used by existing activities."""
+    db = get_db()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        versions = import_versions_for_deletion(teacher_id, course_id, import_id)
+        if not versions:
+            raise AppError("CATALOG_NOT_FOUND", "找不到可供此教師存取的題目清單。", 404)
+        if _import_is_deleted(db, teacher_id, course_id, import_id):
+            return
+        if [version["import_version"] for version in versions] != confirmed_versions:
+            raise AppError("NOTES_DELETE_CONFIRMATION_STALE", "講義版本已更新，請重新確認刪除範圍。", 409)
+        source = versions[0]
+        db.execute(
+            """INSERT INTO notes_deleted_imports (teacher_id, course_id, import_id, spreadsheet_id, sheet_id)
+               VALUES (?, ?, ?, ?, ?)""",
+            (teacher_id, course_id, import_id, source["spreadsheet_id"], source["sheet_id"]),
+        )
+
+
+def source_generation(teacher_id: int, course_id: str, spreadsheet_id: str, sheet_id: int) -> int:
+    return get_db().execute(
+        """SELECT COALESCE(MAX(id), 0) FROM notes_deleted_imports
+           WHERE teacher_id = ? AND course_id = ? AND spreadsheet_id = ? AND sheet_id = ?""",
+        (teacher_id, course_id, spreadsheet_id, sheet_id),
+    ).fetchone()[0]
+
+
+def _latest_selectable_source(teacher_id: int, course_id: str, spreadsheet_id: str, sheet_id: int):
+    return get_db().execute(
+        f"""SELECT v.import_id, v.import_version FROM notes_versions v
+            WHERE v.teacher_id = ? AND v.course_id = ? AND v.spreadsheet_id = ? AND v.sheet_id = ?
+              AND {_SELECTABLE_VERSION}
+            ORDER BY v.import_version DESC LIMIT 1""",
+        (teacher_id, course_id, spreadsheet_id, sheet_id),
+    ).fetchone()
+
+
+def source_needs_new_import(teacher_id: int, course_id: str, spreadsheet_id: str, sheet_id: int) -> bool:
+    return _latest_selectable_source(teacher_id, course_id, spreadsheet_id, sheet_id) is None
+
+
+def _stale_import_preview() -> AppError:
+    return AppError("NOTES_IMPORT_PREVIEW_STALE", "來源講義已移除，請重新匯入並確認新的預覽。", 409)
 
 
 def version_catalog(version, *, include_text: bool = False) -> dict:
@@ -62,16 +135,20 @@ def find_writeback_activity(teacher_id: int, course_id: str, activity_id: str):
 
 
 def create_import_preview(teacher_id: int, course_id: str, spreadsheet_id: str, sheet_id: int,
-                          title: str, layout: list[dict], *, bind=None) -> str:
+                          title: str, layout: list[dict], *, bind=None, generation: int | None = None) -> str:
     preview_id = uuid4().hex
     db = get_db()
     with db:
-        if bind is not None:
-            db.execute("BEGIN IMMEDIATE")
+        db.execute("BEGIN IMMEDIATE")
+        current_generation = source_generation(teacher_id, course_id, spreadsheet_id, sheet_id)
+        if generation is not None and generation != current_generation:
+            raise _stale_import_preview()
         db.execute(
-            """INSERT INTO notes_import_previews (id, teacher_id, course_id, spreadsheet_id, sheet_id, title, layout)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (preview_id, teacher_id, course_id, spreadsheet_id, sheet_id, title, json.dumps(layout, ensure_ascii=False)),
+            """INSERT INTO notes_import_previews
+               (id, teacher_id, course_id, spreadsheet_id, sheet_id, title, layout, source_generation)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (preview_id, teacher_id, course_id, spreadsheet_id, sheet_id, title,
+             json.dumps(layout, ensure_ascii=False), current_generation),
         )
         if bind is not None:
             bind(preview_id)
@@ -94,12 +171,9 @@ def save_import(teacher_id: int, course_id: str, preview_id: str, *, guard=None)
         if preview["import_id"] is not None:
             return preview["import_id"], str(preview["import_version"])
         source = (teacher_id, course_id, preview["spreadsheet_id"], preview["sheet_id"])
-        previous = db.execute(
-            """SELECT import_id, import_version FROM notes_versions
-               WHERE teacher_id = ? AND course_id = ? AND spreadsheet_id = ? AND sheet_id = ?
-               ORDER BY import_version DESC LIMIT 1""",
-            source,
-        ).fetchone()
+        if preview["source_generation"] != source_generation(*source):
+            raise _stale_import_preview()
+        previous = _latest_selectable_source(*source)
         import_id = previous["import_id"] if previous else uuid4().hex
         version = previous["import_version"] + 1 if previous else 1
         db.execute(

@@ -173,6 +173,19 @@ CREATE TABLE IF NOT EXISTS notes_versions (
 );
 CREATE INDEX IF NOT EXISTS notes_versions_teacher ON notes_versions (teacher_id, course_id, spreadsheet_id, sheet_id);
 
+CREATE TABLE IF NOT EXISTS notes_deleted_imports (
+    id INTEGER PRIMARY KEY,
+    teacher_id INTEGER NOT NULL REFERENCES teachers(id),
+    course_id TEXT NOT NULL REFERENCES courses(id),
+    import_id TEXT NOT NULL,
+    spreadsheet_id TEXT NOT NULL,
+    sheet_id INTEGER NOT NULL,
+    deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (teacher_id, course_id, import_id)
+);
+CREATE INDEX IF NOT EXISTS notes_deleted_imports_source
+    ON notes_deleted_imports (teacher_id, course_id, spreadsheet_id, sheet_id, id);
+
 CREATE TABLE IF NOT EXISTS notes_import_previews (
     id TEXT PRIMARY KEY,
     teacher_id INTEGER NOT NULL REFERENCES teachers(id),
@@ -270,6 +283,7 @@ def init_db() -> None:
     try:
         connection.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
         _ensure_activity_end_sequence(connection)
+        _ensure_notes_source_generation(connection)
         connection.execute("CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER NOT NULL)")
         connection.execute(
             "INSERT INTO schema_meta(version) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM schema_meta)",
@@ -278,6 +292,14 @@ def init_db() -> None:
         connection.commit()
     finally:
         connection.close()
+
+
+def _ensure_notes_source_generation(connection: sqlite3.Connection) -> None:
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(notes_import_previews)")}
+    if "source_generation" not in columns:
+        connection.execute(
+            "ALTER TABLE notes_import_previews ADD COLUMN source_generation INTEGER NOT NULL DEFAULT 0"
+        )
 
 
 def _ensure_activity_end_sequence(connection: sqlite3.Connection) -> None:
