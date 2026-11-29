@@ -8,7 +8,7 @@ from guided_notes import create_app
 from guided_notes.config import ConfigurationError
 from guided_notes.db import init_db
 from guided_notes.errors import AppError
-from guided_notes import notes
+from guided_notes import activities, notes_store
 from guided_notes.notes import get_catalog, list_available_catalogs
 
 
@@ -173,34 +173,30 @@ def test_catalog_demo_shape_and_teacher_scoped_api(app, monkeypatch):
         assert error.value.code == "TEACHER_REQUIRED"
 
 
-def test_catalog_non_demo_filters_by_teacher_and_missing_catalog_error(app, monkeypatch):
+def test_catalog_non_demo_filters_by_teacher_and_missing_catalog_error(app):
     app.config["DEMO_CATALOG"] = False
     owner_id = create_teacher(app, "catalog-owner")
     other_id = create_teacher(app, "catalog-other")
-    own_catalog = {
-        "import_id": "teacher-10-catalog",
-        "import_version": "v1",
-        "title": "教師 10 的講義",
-        "questions": [{
-            "question_id": "q1",
-            "display_number": "1",
-            "type": "single",
-            "items": [{"item_id": "i1", "label": "", "order": 1}],
-        }],
-    }
-    monkeypatch.setattr(notes, "_catalogs_for_teacher", lambda teacher_id: [own_catalog] if teacher_id == owner_id else [])
+    layout = [{
+        "question_id": "q1", "display_number": "1", "type": "single",
+        "items": [{"item_id": "i1", "label": "", "order": 1}],
+    }]
     with app.app_context():
+        course_id = activities.create_course(owner_id, "測試課程")
+        preview_id = notes_store.create_import_preview(owner_id, course_id, "sheet", 0, "教師講義", layout)
+        import_id, version = notes_store.save_import(owner_id, course_id, preview_id)
         assert list_available_catalogs(owner_id) == [{
-            "import_id": "teacher-10-catalog",
-            "import_version": "v1",
-            "title": "教師 10 的講義",
+            "import_id": import_id,
+            "import_version": version,
+            "title": "教師講義",
             "question_count": 1,
         }]
         assert list_available_catalogs(other_id) == []
-        assert get_catalog(owner_id, "teacher-10-catalog", "v1")["import_id"] == "teacher-10-catalog"
-        with pytest.raises(AppError) as error:
-            get_catalog(other_id, "teacher-10-catalog", "v1")
-        assert error.value.code == "CATALOG_NOT_FOUND"
+        assert get_catalog(owner_id, import_id, version)["questions"] == layout
+        for teacher_id, requested_version in ((other_id, version), (owner_id, "2")):
+            with pytest.raises(AppError) as error:
+                get_catalog(teacher_id, import_id, requested_version)
+            assert error.value.code == "CATALOG_NOT_FOUND"
 
 
 def test_app_error_handler_returns_code_and_message_json(client, app):

@@ -17,6 +17,22 @@
     <a class="button-link button-link--secondary" href="{{ url_for('activities.teacher_course', course_id=course_id) }}">回課程頁</a>
   </p>
 
+  {% for message in get_flashed_messages(category_filter=['notes-status']) %}
+    <p role="status">{{ message }}</p>
+  {% endfor %}
+  {% if delete_review %}
+    <section aria-labelledby="notes-delete-heading">
+      <h2 id="notes-delete-heading">確認刪除講義「{{ delete_review.title }}」</h2>
+      <p>會從講義清單和新活動選項移除這份講義的所有版本（{{ delete_review.versions|join('、') }}）。既有活動、結果、回填紀錄與 Google Sheets 原檔會保留。</p>
+      <form id="notes-delete-confirm" method="post" action="{{ url_for('notes.delete_confirm', course_id=course_id, import_id=delete_review.import_id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="delete_token" value="{{ delete_review.token }}">
+        <button>確認刪除整份講義</button>
+        <a class="button-link button-link--secondary" href="{{ url_for('notes.workspace', course_id=course_id) }}">取消刪除</a>
+      </form>
+    </section>
+  {% endif %}
+
   <h2>匯入</h2>
   {% if error %}<p role="alert" data-error-code="{{ error.code }}">{{ error.message }}</p>{% endif %}
   {% if google_teacher %}
@@ -90,6 +106,9 @@
   {% endif %}
   {% if import_review %}
     <h3>{{ import_review.title }}（來源分頁 {{ import_review.source_title }}）</h3>
+    {% if import_review.new_import_after_deletion %}
+      <p>此來源的上一份講義已移除。確認保存後會建立新的講義版本 1。</p>
+    {% endif %}
     <p>{{ import_review.question_count }} 題、{{ import_review.submission_count }} 個提交單位、{{ import_review.item_count }} 個作答格</p>
     <ul>
       {% for question in import_review.questions %}
@@ -123,8 +142,15 @@
   <h2>已保存版本</h2>
   {% if saved_version %}<p role="status">已保存版本 {{ saved_version.import_version }}。</p>{% endif %}
   <ul>
-    {% for version in versions %}
-      <li>{{ version.title }}（版本 {{ version.import_version }}）</li>
+    {% for import_id, versions in imports.items() %}
+      <li>
+        <ul>
+          {% for version in versions|sort(attribute='import_version', reverse=true) %}
+            <li>{{ version.title }}（版本 {{ version.import_version }}）</li>
+          {% endfor %}
+        </ul>
+        <a class="button-link button-link--secondary" href="{{ url_for('notes.delete_review', course_id=course_id, import_id=import_id) }}">刪除整份講義</a>
+      </li>
     {% else %}
       <li>尚無已保存講義。</li>
     {% endfor %}

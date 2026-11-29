@@ -16,6 +16,7 @@ from . import discussion_store
 from .db import get_db
 from .errors import AppError
 from .notes import get_catalog, get_course_catalog, list_available_catalogs, list_course_catalogs as list_notes_course_catalogs
+from .notes_store import require_selectable_import
 
 
 bp = Blueprint("activities", __name__)
@@ -121,25 +122,28 @@ def list_courses(teacher_id: int) -> list[dict]:
 def add_course_catalog(teacher_id: int, course_id: str, import_id: str, import_version: str) -> None:
     teacher_id = _require_teacher_id(teacher_id)
     connection = get_db()
-    _owned_course(connection, course_id, teacher_id)
-    summary = next((item for item in _available_course_catalogs(teacher_id, course_id)
-                    if item["import_id"] == import_id and item["import_version"] == import_version), None)
-    if summary is None:
-        raise AppError("CATALOG_NOT_FOUND", "找不到可供此教師存取的題目清單。", 404)
-    connection.execute(
-        "INSERT OR IGNORE INTO course_catalogs(course_id, import_id, import_version, title, question_count) VALUES (?, ?, ?, ?, ?)",
-        (course_id, import_id, import_version, summary["title"], summary["question_count"]),
-    )
-    connection.commit()
+    with immediate_transaction(connection):
+        _owned_course(connection, course_id, teacher_id)
+        require_selectable_import(connection, teacher_id, course_id, import_id)
+        summary = next((item for item in _available_course_catalogs(teacher_id, course_id)
+                        if item["import_id"] == import_id and item["import_version"] == import_version), None)
+        if summary is None:
+            raise AppError("CATALOG_NOT_FOUND", "找不到可供此教師存取的題目清單。", 404)
+        connection.execute(
+            "INSERT OR IGNORE INTO course_catalogs(course_id, import_id, import_version, title, question_count) VALUES (?, ?, ?, ?, ?)",
+            (course_id, import_id, import_version, summary["title"], summary["question_count"]),
+        )
 
 
 def list_course_catalogs(teacher_id: int, course_id: str) -> list[dict]:
     _require_teacher_id(teacher_id)
     connection = get_db()
     _owned_course(connection, course_id, teacher_id)
+    selectable = {(catalog["import_id"], catalog["import_version"])
+                  for catalog in _available_course_catalogs(teacher_id, course_id)}
     return [dict(row) for row in connection.execute(
         "SELECT import_id, import_version, title, question_count FROM course_catalogs WHERE course_id = ? ORDER BY rowid", (course_id,)
-    ).fetchall()]
+    ).fetchall() if (row["import_id"], row["import_version"]) in selectable]
 
 
 def _new_join_code(connection: sqlite3.Connection) -> str:
@@ -385,31 +389,26 @@ def classroom_presence_counts(classroom_id: str, *, clean_expired: bool = False)
 def create_activity(teacher_id: int, classroom_id: str, import_id: str, import_version: str, title: str | None = None) -> str:
     _require_teacher_id(teacher_id)
     connection = get_db()
-    classroom = _owned_classroom(connection, classroom_id, teacher_id)
-    if classroom["status"] != "open":
-        raise AppError("CLASSROOM_CLOSED", "課堂已結束，不能建立活動。", 409)
-    if _has_unfinished_activity(connection, classroom_id):
-        raise _unfinished_activity_error()
-    catalog_link = connection.execute(
-        """SELECT cc.title FROM course_catalogs cc JOIN classrooms cl ON cl.course_id = cc.course_id
-           WHERE cl.id = ? AND cc.import_id = ? AND cc.import_version = ?""",
-        (classroom_id, import_id, import_version),
-    ).fetchone()
-    if catalog_link is None:
-        raise AppError("CATALOG_NOT_IN_COURSE", "此題目清單尚未加入課程。", 404)
-    if current_app.config.get("DEMO_CATALOG"):
-        catalog = get_catalog(teacher_id, import_id, import_version)
-    else:
-        catalog = get_course_catalog(teacher_id, classroom["course_id"], import_id, import_version)
     activity_id = _id()
-    activity_title = (title or "").strip() or catalog_link["title"]
     with immediate_transaction(connection):
-        # Recheck under the write lock to serialize with close-classroom.
         classroom = _owned_classroom(connection, classroom_id, teacher_id)
         if classroom["status"] != "open":
             raise AppError("CLASSROOM_CLOSED", "課堂已結束，不能建立活動。", 409)
         if _has_unfinished_activity(connection, classroom_id):
             raise _unfinished_activity_error()
+        course_id = classroom["course_id"]
+        require_selectable_import(connection, teacher_id, course_id, import_id)
+        catalog_link = connection.execute(
+            "SELECT title FROM course_catalogs WHERE course_id = ? AND import_id = ? AND import_version = ?",
+            (course_id, import_id, import_version),
+        ).fetchone()
+        if catalog_link is None:
+            raise AppError("CATALOG_NOT_IN_COURSE", "此題目清單尚未加入課程。", 404)
+        if current_app.config.get("DEMO_CATALOG"):
+            catalog = get_catalog(teacher_id, import_id, import_version)
+        else:
+            catalog = get_course_catalog(teacher_id, course_id, import_id, import_version)
+        activity_title = (title or "").strip() or catalog_link["title"]
         connection.execute(
             "INSERT INTO activities(id, classroom_id, import_id, import_version, title) VALUES (?, ?, ?, ?, ?)",
             (activity_id, classroom_id, import_id, import_version, activity_title),

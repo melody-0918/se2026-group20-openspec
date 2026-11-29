@@ -5,7 +5,7 @@ import os
 import re
 
 from flask import (
-    Blueprint, current_app, jsonify, redirect, render_template, request, session, url_for,
+    Blueprint, current_app, flash, jsonify, redirect, render_template, request, session, url_for,
 )
 from itsdangerous import BadData, URLSafeTimedSerializer
 
@@ -15,8 +15,9 @@ from .errors import AppError
 from .notes_format import parse_layout
 from .notes_sheets import GoogleSheets, authorize_sheets, google_credentials_paths, source_from_link
 from .notes_store import (
-    create_import_preview, find_version, find_writeback_activity, layout_questions, save_import, teacher_versions,
-    version_catalog,
+    create_import_preview, delete_import, find_version, find_writeback_activity, import_versions_for_deletion,
+    layout_questions, require_selectable_import, save_import, source_generation, source_needs_new_import,
+    teacher_versions, version_catalog,
 )
 from .notes_writeback import NOT_ENDED_MESSAGE, NOT_SETTLED_MESSAGE, EndedSnapshot, process_writeback
 from .pages import teacher_required
@@ -132,23 +133,22 @@ def get_catalog(teacher_id: int, import_id: str, import_version: str) -> dict:
     """Get one teacher-accessible catalog without exposing another owner's data."""
     _require_teacher(teacher_id)
     if _demo_enabled():
-        available = [_DEMO_CATALOG]
+        catalog = _DEMO_CATALOG
     else:
-        available = _catalogs_for_teacher(teacher_id)
-    for catalog in available:
-        if catalog["import_id"] == import_id and catalog["import_version"] == import_version:
-            return {
-                "import_id": catalog["import_id"],
-                "import_version": catalog["import_version"],
-                "questions": [
-                    {
-                        **question,
-                        "items": [dict(item) for item in question["items"]],
-                    }
-                    for question in catalog["questions"]
-                ],
-            }
-    raise _catalog_not_found()
+        version = find_version(teacher_id, import_id, import_version)
+        if version is None:
+            raise _catalog_not_found()
+        catalog = version_catalog(version)
+    if catalog["import_id"] != import_id or catalog["import_version"] != import_version:
+        raise _catalog_not_found()
+    return {
+        "import_id": catalog["import_id"],
+        "import_version": catalog["import_version"],
+        "questions": [
+            {**question, "items": [dict(item) for item in question["items"]]}
+            for question in catalog["questions"]
+        ],
+    }
 
 
 def _require_course_access(teacher_id: int, course_id: str) -> None:
@@ -209,8 +209,11 @@ def _text(data: dict, field: str) -> str:
 def _workspace(course_id: str, teacher_id: int, status_code: int = 200, **data):
     if request.is_json or request.accept_mimetypes.best == "application/json":
         return jsonify(data), status_code
+    imports = {}
+    for version in teacher_versions(teacher_id, course_id):
+        imports.setdefault(version["import_id"], []).append(version)
     return render_template(
-        "notes.html", course_id=course_id, versions=teacher_versions(teacher_id, course_id),
+        "notes.html", course_id=course_id, imports=imports,
         google_teacher=google.identity(teacher_id) is not None,
         picker_configured=google.picker_ready() and google.allowed_origin(request.scheme, request.host), **data
     ), status_code
@@ -249,6 +252,9 @@ def _preview_data(preview_id, title, source_title, layout, *, include_text):
 
 
 def _preview(course_id, teacher_id, sheets, spreadsheet_id, sheet_id, name, flow=None):
+    source = (teacher_id, course_id, spreadsheet_id, sheet_id)
+    generation = source_generation(*source)
+    reimport = generation > 0 and source_needs_new_import(*source)
     grid = sheets.read(spreadsheet_id, sheet_id)
     layout = parse_layout(grid)
     title = name or grid.title
@@ -259,8 +265,11 @@ def _preview(course_id, teacher_id, sheets, spreadsheet_id, sheet_id, name, flow
         def bind(preview_id):
             flows.attach_preview(teacher_id, flow, preview_id)
 
-    preview_id = create_import_preview(teacher_id, course_id, spreadsheet_id, sheet_id, title, layout, bind=bind)
-    data = {"import_review": _preview_data(preview_id, title, grid.title, layout, include_text=flow is not None)}
+    preview_id = create_import_preview(*source, title, layout, bind=bind, generation=generation)
+    review = _preview_data(preview_id, title, grid.title, layout, include_text=flow is not None)
+    if reimport:
+        review["new_import_after_deletion"] = True
+    data = {"import_review": review}
     return _workspace(course_id, teacher_id, **(_with_flow(flow, **data) if flow is not None else data))
 
 
@@ -303,6 +312,43 @@ def workspace(course_id: str):
     teacher_id = session.get("teacher_id")
     summaries = list_course_catalogs(teacher_id, course_id)
     return _workspace(course_id, teacher_id, catalogs=summaries)
+
+
+def _delete_confirmation():
+    return URLSafeTimedSerializer(current_app.secret_key, salt="notes-delete-import")
+
+
+@bp.get("/courses/<course_id>/imports/<import_id>/delete")
+@teacher_required
+def delete_review(course_id: str, import_id: str):
+    teacher_id = _course_teacher(course_id)
+    versions = import_versions_for_deletion(teacher_id, course_id, import_id)
+    if not versions:
+        raise _catalog_not_found()
+    require_selectable_import(get_db(), teacher_id, course_id, import_id)
+    confirmed = [version["import_version"] for version in versions]
+    token = _delete_confirmation().dumps([teacher_id, course_id, import_id, confirmed])
+    return _workspace(course_id, teacher_id, delete_review={
+        "import_id": import_id, "title": versions[0]["title"], "versions": confirmed, "token": token,
+    })
+
+
+@bp.post("/courses/<course_id>/imports/<import_id>/delete")
+@teacher_required
+def delete_confirm(course_id: str, import_id: str):
+    teacher_id = _course_teacher(course_id)
+    token = _text(_form(), "delete_token")
+    try:
+        actor, course, target, versions = _delete_confirmation().loads(token, max_age=900)
+        if (actor, course, target) != (teacher_id, course_id, import_id):
+            raise ValueError
+    except (BadData, TypeError, ValueError):
+        raise AppError("NOTES_DELETE_CONFIRMATION_STALE", "請重新開啟講義刪除確認。", 409) from None
+    delete_import(teacher_id, course_id, import_id, versions)
+    if request.is_json or request.accept_mimetypes.best == "application/json":
+        return jsonify({"deleted": True})
+    flash("該講義已移除。", "notes-status")
+    return redirect(url_for("notes.workspace", course_id=course_id), code=303)
 
 
 @bp.post("/courses/<course_id>/import/preview")
