@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>我的課程</title><link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}"></head>
 <body><main><h1>我的課程</h1>
-<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>課程名稱 <input name="name" required maxlength="100"></label><button>建立課程</button></form>
-<ul>{% for course in courses %}<li><a class="button-link button-link--secondary" href="{{ url_for('activities.teacher_course', course_id=course.id) }}">{{ course.name }}</a></li>{% else %}<li>尚無課程</li>{% endfor %}</ul>
+<section class="card"><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>課程名稱 <input name="name" required maxlength="100"></label><button>建立課程</button></form>
+<ul>{% for course in courses %}<li><a class="button-link button-link--secondary" href="{{ url_for('activities.teacher_course', course_id=course.id) }}">{{ course.name }}</a></li>{% else %}<li>尚無課程</li>{% endfor %}</ul></section>
 <a class="button-link button-link--secondary" href="{{ url_for('pages.teacher_home') }}">教師首頁</a></main></body></html>

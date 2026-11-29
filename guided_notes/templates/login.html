@@ -6,12 +6,14 @@
     <h1>教師登入</h1>
     {% if error %}<p role="alert"><strong>{{ error_code }}</strong> {{ error }}</p>{% endif %}
     {% if password_login_enabled %}
+    <section class="card">
     <form method="post" action="{{ url_for('auth.login_post') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label>帳號 <input name="username" autocomplete="username" required></label>
       <label>密碼 <input name="password" type="password" autocomplete="current-password" required></label>
       <button type="submit">登入</button>
     </form>
+    </section>
     {% endif %}
     <section aria-label="Google 登入">
       <form method="post" action="{{ url_for('auth.google_start') }}">
