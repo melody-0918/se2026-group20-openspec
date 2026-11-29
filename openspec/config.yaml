@@ -57,12 +57,36 @@ context: |
   - D22 課堂加入與歷史：新課堂使用全域分配的兩大寫英文字母加三位數字加入碼；加入輸入去除首尾空白並轉大寫；關課立即釋放加入碼供新課堂重用，舊學生證明仍綁原課堂；關課頁提供「加入其他課堂」按鈕；課堂仍開放時已加入學生可查看同堂所有已結束活動的歷史結果，僅含勝組與本組資料。
   - D19 活動建立後學生可讀取固定版本的完整題目和小題純文字，開始後才可作答。
     題組仍整組提交，來源答案不得公開。此為雙組功能約定。
-  - 額外功能「題組匯入與整組提交」兩組已確認納入。
-
-  ## 尚待兩組確認（先採 SpecKit 建議值作為預設，文件中須標示「待確認」）
   - D17：匯入一個分頁時，教師可沿用來源分頁名稱或自訂講義名稱，並顯示原始來源資訊；
     多分頁逐一選擇、預覽、保存，不自動合併。
-  - CSV 結果匯出（額外功能）：匯出題號、組別答案、搶答順位與勝組。
+  - 額外功能「題組匯入與整組提交」兩組已確認納入。
+
+  ## 兩組已確認的額外功能與規則（2026-11-29 與 SpecKit 組逐項確認）
+  - CSV 結果匯出（SpecKit 014）：教師下載已結束活動的題號、組別答案、搶答順位與勝組。
+  - 教師登入（SpecKit 007、015）：教師以 Google 帳號登入，以 Google 驗證後的帳號識別（sub）
+    判斷身分，第一次登入自動建立教師。帳號密碼登入預設關閉，只有環境變數
+    GUIDED_NOTES_PASSWORD_LOGIN=1 時開啟，僅供自動測試與本機開發；登入頁只顯示 Google 登入。
+  - Google Picker 選檔匯入（SpecKit 008）：教師從 Google 雲端硬碟選擇試算表匯入，也可貼連結。
+  - 刪除整份講義（SpecKit 008 User Story 3；D04、D11、D15）：教師確認後刪除自己課程的整份講義
+    （所有版本），已結束活動的歷史結果保留；已刪除講義不可供新活動選用，
+    重新匯入同一來源會建立新講義。
+  - 在線狀態：教師課堂頁顯示各組在線人數。
+  - 匿名答案講評牆（SpecKit 016）：活動結束後，教師可選一題並勾選多份答案（含非勝組），
+    學生只看到「答案 A／B…」；講評中學生的結果與歷史暫停顯示；建立新活動、開始活動或關課時
+    自動撤除；關課後不可見。
+  - #17 最小版：同一瀏覽器在同一開放課堂只能屬於一組，改加入同堂其他組回
+    TEAM_ALREADY_JOINED（409）。
+  - #18：送答結果未知時（網路中斷或逾時）顯示「重試」，只重送原 submission_id 與原答案。
+  - #19 C1-A／C1-B／C1-C：教師可在已結束活動旁直接「預覽回填講義」；回填訊息分開提示
+    「活動尚未結束」與「結算尚未完成」；所有題目都沒有勝組時停用確認回填。
+
+  ## 已與 SpecKit 組確認不需統一的項目
+  - 011 數字組別（本組維持自由輸入組名）。
+  - #17／012 分頁獨立的課堂資格（本組只做上方的最小版本）。
+  - 014 送答確認前鎖定作答欄（本組維持 #18：結果未知時欄位可編輯，重試只送原答案）。
+  - 未送出答案的草稿保存。
+  - 所有介面呈現項目（010 欄位旁錯誤提示、011 台北時間顯示、013 品牌名稱與導覽、
+    課程工作區版面、本組的外觀整理）：兩組約定只統一功能，介面不要求一致。
 
   ## Guided Notes 格式（D05，依 SpecKit 的 Format Contract v1）
   - 以 Google Sheets 儲存，一律為簡答題。作業提供「單題」與「題組＋單題」兩份範本。
@@ -89,24 +113,42 @@ context: |
   ## 技術堆疊（與 SpecKit 組一致）
   - Python 3.13、Flask、Jinja、原生 JavaScript、SQLite；本機執行。
   - 同步方式：前端約每 1 秒輪詢，目標在 2 秒內更新。
-  - Google Sheets：使用官方 google-api-python-client 與 OAuth Desktop app 授權，
-    scope 為 https://www.googleapis.com/auth/spreadsheets（需讀寫）。
-    環境變數 NOTES_GOOGLE_CLIENT_SECRETS、NOTES_GOOGLE_TOKEN 指定 repo 外的檔案路徑。
-    一般 HTTP 請求不得彈出 Google 登入；token 失效時提示教師重新執行授權指令。
+  - 教師 Google 登入：Web application 類型的 OAuth client，scope 只需 openid、email、profile；
+    client 檔以 GUIDED_NOTES_GOOGLE_WEB_CLIENT_SECRETS 指定 repo 外的路徑。
+  - Google Sheets：使用官方 google-api-python-client，scope 為
+    https://www.googleapis.com/auth/spreadsheets（需讀寫）。
+    Google 教師在課程講義管理頁連接本人的 Sheets（個別授權），token 以 Fernet 加密後存入資料庫，
+    金鑰檔以 GUIDED_NOTES_GOOGLE_TOKEN_KEY_FILE 指定 repo 外的路徑。
+    Google Picker 另用一個 Web OAuth client（GUIDED_NOTES_GOOGLE_PICKER_CLIENT_SECRETS）、
+    API key（GUIDED_NOTES_PICKER_API_KEY）與專案編號（GUIDED_NOTES_PICKER_APP_ID），
+    實際值只放在環境變數，不進 repo。
+    帳密教師（僅供測試與本機開發）沿用 OAuth Desktop app 授權，以 NOTES_GOOGLE_CLIENT_SECRETS、
+    NOTES_GOOGLE_TOKEN 指定 repo 外的檔案路徑。
+    一般 HTTP 請求不得彈出 Google 登入，也不得在回應中顯示機敏授權資料；
+    授權失效時提示教師重新授權。
   - 回填完成以回讀儲存格內容確認，HTTP 成功本身不算完成。
 
   ## 模組與分工
   - 模組劃分與 SpecKit 組對應：
     notes（匯入、辨識、回填，對應 SpecKit 001）、
     activities（身分、活動階段、課程與課堂，對應 SpecKit 002／004）、
-    quiz（作答提交、順位、結算與結果，對應 SpecKit 003）。
-  - 組員 A 負責 notes 與 CSV 匯出；組員 B 負責 activities 與 quiz。
+    quiz（作答提交、順位、結算與結果，對應 SpecKit 003）、
+    discussion（匿名答案講評牆，對應 SpecKit 016）。
+  - 組員 A 負責 notes（含 Google Picker、Sheets 個別授權、刪除整份講義）與 CSV 匯出；
+    組員 B 負責 activities、quiz、discussion、教師 Google 登入、在線狀態與介面外觀。
     共用的 Flask app、設定、教師登入、資料庫由 B 先建立，A 的 notes 以 Blueprint 接入。
   - 每個模組使用獨立的 OpenSpec change 與功能分支，模組間以明確的函式／資料介面溝通。
 
   ## 協作慣例
-  - main 受保護：每個 OpenSpec change 使用一個功能分支，完成 verify 後發 PR，
-    由另一位組員審查通過才合併。
+  - 每個 OpenSpec change 使用一個從最新 main 建立的功能分支；
+    explore → propose → apply → 人工驗收 → verify → sync → archive 全部完成後才 commit、發 PR。
+    範圍小且需求已與 SpecKit 組確認的 change 可跳過 explore，並在 PR 中說明。
+  - PR 描述附人工驗收表；需要真實 Google Sheets 才能驗收的項目由有授權的組員執行，
+    結果留言在 PR 中追蹤，AI 不得代勾人工驗收 task。
+  - main 受 GitHub Rulesets 保護：需經 PR 與另一位組員 Approve、禁止 force push，
+    且只有 repo 擁有者能合併（以 bypass rules 建立 merge commit）。
+  - 兩人同時修改同一模組或同一份主規格時，後合併者先同步最新 main、解衝突、重跑完整測試。
+  - 程式由 AI 代理產生（先用 Codex，額度用完後改用 Claude Code），組員負責審查與人工驗收。
   - commit 訊息簡短描述做了什麼。
 
 rules:
