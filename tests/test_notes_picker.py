@@ -12,10 +12,12 @@ import requests
 
 from guided_notes import db, google_login, notes_google_auth as oauth
 from guided_notes import notes_sheets
+from guided_notes.config import load_config
 from guided_notes.errors import AppError
 from guided_notes.notes import _OAuthLogFilter, _picker_ticket, get_course_catalog
 from guided_notes.notes_format import parse_layout
 from guided_notes.notes_store import create_import_preview, save_import, save_writeback
+from test_google_login import FakeGoogle, begin, csrf, finish, password_login
 from test_notes import FakeSheets, _snapshot
 
 
@@ -38,6 +40,7 @@ class Case:
     exchanges: list = field(default_factory=list)
     drive_calls: list = field(default_factory=list)
     sheet_tokens: list = field(default_factory=list)
+    csrf_token: str = HEADERS["X-CSRF-Token"]
 
     def sign_in(self, teacher, client=None):
         with (client or self.client).session_transaction(base_url=ORIGIN) as flask_session:
@@ -46,7 +49,8 @@ class Case:
 
     def post(self, action, course="course", *, client=None, **data):
         return (client or self.client).post(
-            f"/notes/courses/{course}/{action}", base_url=ORIGIN, headers=HEADERS, json=data,
+            f"/notes/courses/{course}/{action}", base_url=ORIGIN,
+            headers={**HEADERS, "X-CSRF-Token": self.csrf_token}, json=data,
         )
 
     def start(self, flow_id, purpose):
@@ -120,8 +124,12 @@ def case(app, client, tmp_path, monkeypatch):
     )
     for env, filename, client_id in config:
         path = tmp_path / f"{filename}.json"
-        path.write_text(json.dumps({"web": {"client_id": client_id, "client_secret": "fake-secret"}}),
-                        encoding="utf-8")
+        path.write_text(json.dumps({"web": {
+            "client_id": client_id,
+            "client_secret": "fake-secret",
+            "auth_uri": oauth.AUTH_URL,
+            "token_uri": oauth.TOKEN_URL,
+        }}), encoding="utf-8")
         monkeypatch.setenv(env, str(path))
     key_file = tmp_path / "notes-test.key"
     key_file.write_bytes(Fernet.generate_key())
@@ -147,6 +155,42 @@ def case(app, client, tmp_path, monkeypatch):
         NOTES_GOOGLE_SHEETS_FACTORY=state.personal_sheets, NOTES_SHEETS_FACTORY=unexpected_desktop,
     )
     return state
+
+
+def test_google_only_login_uses_distinct_picker_and_sheets_before_writeback(case, monkeypatch):
+    monkeypatch.delenv("GUIDED_NOTES_PASSWORD_LOGIN", raising=False)
+    case.app.config["PASSWORD_LOGIN_ENABLED"] = load_config()["PASSWORD_LOGIN_ENABLED"]
+    host = urlsplit(ORIGIN).netloc
+    old_flow = case.post("import/picker").json["flow_id"]
+    denied = password_login(case.client, "local-test-user", "unused-password", host)
+    assert denied.status_code == 403 and b"PASSWORD_LOGIN_DISABLED" in denied.data
+
+    sign_in = FakeGoogle(case.app)
+    sign_in.sub = "teacher-one"
+    login = finish(case.client, sign_in, begin(case.client, host), host)
+    assert login.status_code == 302 and login.location == "/teacher"
+    with case.client.session_transaction(base_url=ORIGIN) as session:
+        assert session["teacher_id"] == case.teacher and "notes_auth_session" not in session
+    case.csrf_token = csrf(case.client, host, "/notes/courses/course")
+    assert case.post("import/picker/token", flow_id=old_flow).status_code == 409
+
+    picker = case.connect("picker")
+    ticket = case.post("import/picker/token", flow_id=picker).json["ticket"]
+    selection = case.post("import/picker/select", flow_id=picker, ticket=ticket, file_id="sheet-id")
+    assert selection.status_code == 401 and selection.json["error"]["code"] == "SHEETS_AUTH_REQUIRED"
+    assert case.drive_calls == [("sheet-id", "fake-picker-access")] and not case.sheet_tokens
+    params = case.start(picker, "sheets")
+    assert case.callback("sheets", params).status_code == 200
+
+    preview = case.post("import/preview", flow_id=picker, sheet_id=0).json["import_review"]
+    saved = case.post("import/save", preview_id=preview["preview_id"]).json["saved_version"]
+    snapshot = _snapshot(case.app, case.teacher, saved)
+    case.app.config["NOTES_ENDED_SNAPSHOT"] = lambda *_: snapshot
+    review = case.post("writeback/preview", activity_id=snapshot.activity_id).json["writeback_review"]
+    assert review["status"] == "preview" and not case.sheets.writes
+    result = case.post("writeback/confirm", activity_id=snapshot.activity_id, preview_id=review["preview_id"])
+    assert result.json["writeback_review"]["status"] == "verified"
+    assert set(case.sheet_tokens) == {"fake-sheets-access"} and len(case.sheets.writes) == 1
 
 
 def test_scopes_client_pkce_picker_online_and_separate_sheets_offline(case):

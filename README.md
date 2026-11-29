@@ -9,7 +9,7 @@
 
 使用 Python 3.13、Flask app factory、Jinja、原生 JavaScript、SQLite，只在本機執行。`notes`、`activities`、`quiz` 各自以 Blueprint 掛載。activities 提供教師課程與課程清單關聯、課堂加入碼、學生加入證明、活動階段與狀態同步；notes 提供 Google Sheets 匯入與回填，並透過 `NOTES_COURSE_ACCESS` 與 activities 完成課程授權接線。quiz 提供按題號整組提交、成功重送、受理順位、教師與學生結果，以及 Notes 結算快照（`NOTES_ENDED_SNAPSHOT`）。CSV 匯出本身由組員 A 負責。
 
-Foundation 的 `list_available_catalogs(teacher_id)` 和 `get_catalog(teacher_id, import_id, import_version)` 提供固定版本題目結構；quiz 不直接讀 Notes 資料表。正式模式另使用 `get_course_catalog()` 取得題目及小題顯示文字；示範模式只顯示題號與小題標號。摘要欄位與題目結構見 [Foundation 規格](openspec/specs/app-foundation/spec.md)。正式講義可用 `GUIDED_NOTES_DEMO_CATALOG=0` 驗收，設為 `1` 則可用含題組與單題的示範清單，無需 Google 憑證。參照 [Notes 整合設計](openspec/changes/archive/2026-11-28-add-guided-notes-import-writeback/design.md)。教師登入後建立課程，從課程頁點選「匯入／管理講義」進入 notes；匯入完成後返回課程頁加入該講義版本，再建立課堂及活動；活動固定題目版本。正式模式只顯示該課程已匯入的講義版本。新課堂加入碼為兩個大寫英文字母加三位數字（例如 `AB123`），輸入時大小寫與前後空白皆可；關課後加入碼立即釋放供新課堂使用，舊學生加入證明仍屬原課堂。同堂正規化後同名組別共用 team，但各瀏覽器以 HttpOnly 加入證明 cookie 恢復原組別。教師可在課堂控制頁建立、開始或結束活動，同堂最多一個未結束（準備中或搶答中）活動，須先結束才能建立下一個，準備中活動可直接結束；教師課堂頁顯示各組在線人數（同一瀏覽器多分頁算 1 人，學生頁每秒心跳、4 秒無心跳視為離線、關頁主動通知離開；背景分頁被瀏覽器降頻時可能短暫顯示離線）。學生約每秒輪詢，目前活動區顯示唯一未結束活動，否則顯示最近結束的活動，皆無才等候；課堂開放時，目前活動下方的「本堂歷史結果」列出本堂其他已結束活動。準備中學生可看固定版本題目，搶答中可填答。每題或題組須一次填妥所有答案，每小題不得空白且上限 200 字；同組成功重送會取代答案並重新排序，同次請求重試則不重複受理。教師可在頁面查看答案與順位，活動結束後檢視勝組並透過活動識別碼進入同課程 Notes 回填。學生搶答中只看到自己的送出狀態，結束後看到勝組答案及自己組答案／順位（晚加入的學生也可在歷史結果看到）；關課後只顯示「課堂已結束」及「加入其他課堂」按鈕。quiz 寫入答案時在同一 SQLite 連線以 `BEGIN IMMEDIATE` 開啟交易，先呼叫 activities 的 `assert_submission_eligible(connection, classroom_id, activity_id, team_id, question_id)`，再在同一交易寫入；資格拒絕時不改變舊答案。活動結束及關閉課堂也使用 `BEGIN IMMEDIATE`，確保只有結束前受理的答案進入結果。相關介面與規則見 [活動 change 設計](openspec/changes/archive/2026-11-27-add-classroom-activity-phases/design.md)。
+Foundation 的 `list_available_catalogs(teacher_id)` 和 `get_catalog(teacher_id, import_id, import_version)` 提供固定版本題目結構；quiz 不直接讀 Notes 資料表。正式模式另使用 `get_course_catalog()` 取得題目及小題顯示文字；示範模式只顯示題號與小題標號。摘要欄位與題目結構見 [Foundation 規格](openspec/specs/app-foundation/spec.md)。正式講義可用 `GUIDED_NOTES_DEMO_CATALOG=0` 驗收，設為 `1` 則可用含題組與單題的示範清單，無需 Google 憑證。參照 [Notes 整合設計](openspec/changes/archive/2026-11-28-add-guided-notes-import-writeback/design.md)。教師登入後建立課程，從課程頁點選「匯入／管理講義」進入 notes；匯入完成後返回課程頁加入該講義版本，再建立課堂及活動；活動固定題目版本。正式模式只顯示該課程已匯入的講義版本。新課堂加入碼為兩個大寫英文字母加三位數字（例如 `AB123`），輸入時大小寫與前後空白皆可；關課後加入碼立即釋放供新課堂使用，舊學生加入證明仍屬原課堂。同堂正規化後同名組別共用 team，但各瀏覽器以 HttpOnly 加入證明 cookie 恢復原組別。同一瀏覽器在同一開放課堂只能有一個組別，改加入同堂其他組會被拒絕（`TEAM_ALREADY_JOINED`）。教師可在課堂控制頁建立、開始或結束活動，同堂最多一個未結束（準備中或搶答中）活動，須先結束才能建立下一個，準備中活動可直接結束；教師課堂頁顯示各組在線人數（同一瀏覽器多分頁算 1 人，學生頁每秒心跳、4 秒無心跳視為離線、關頁主動通知離開；背景分頁被瀏覽器降頻時可能短暫顯示離線）。學生約每秒輪詢，目前活動區顯示唯一未結束活動，否則顯示最近結束的活動，皆無才等候；課堂開放時，目前活動下方的「本堂歷史結果」列出本堂其他已結束活動。準備中學生可看固定版本題目，搶答中可填答。每題或題組須一次填妥所有答案，每小題不得空白且上限 200 字；同組成功重送會取代答案並重新排序，同次請求重試則不重複受理。送答結果未知（例如網路中斷或逾時）時畫面顯示「重試」，重試只送出原本那一次的答案。教師可在頁面查看答案與順位，活動結束後檢視勝組並透過活動識別碼進入同課程 Notes 回填。教師也可在已結束活動旁直接按「預覽回填講義」查看該活動的回填預覽，不需手動輸入活動識別碼。學生搶答中只看到自己的送出狀態，結束後看到勝組答案及自己組答案／順位（晚加入的學生也可在歷史結果看到）；關課後只顯示「課堂已結束」及「加入其他課堂」按鈕。quiz 寫入答案時在同一 SQLite 連線以 `BEGIN IMMEDIATE` 開啟交易，先呼叫 activities 的 `assert_submission_eligible(connection, classroom_id, activity_id, team_id, question_id)`，再在同一交易寫入；資格拒絕時不改變舊答案。活動結束及關閉課堂也使用 `BEGIN IMMEDIATE`，確保只有結束前受理的答案進入結果。相關介面與規則見 [活動 change 設計](openspec/changes/archive/2026-11-27-add-classroom-activity-phases/design.md)。
 
 ## 環境變數與機敏資料
 
@@ -43,7 +43,7 @@ python -m flask --app guided_notes:create_app auth create-teacher teacher1
 python -m flask --app guided_notes:create_app run
 ```
 
-建立帳號時，命令會提示輸入兩次密碼，輸入不會顯示在畫面上。密碼不能放在命令參數中；兩次輸入不一致時不會建立帳號，請重新執行命令。成功啟動後，在瀏覽器開啟 `http://127.0.0.1:5000/`，選擇「教師登入」。
+`create-teacher` 建立的是帳號密碼登入用的教師帳號，需先開啟帳密登入（在同一 cmd 視窗執行 `set "GUIDED_NOTES_PASSWORD_LOGIN=1"` 後再啟動）才能用此帳號登入；只用 Google 登入時可略過這一步。建立帳號時，命令會提示輸入兩次密碼，輸入不會顯示在畫面上。密碼不能放在命令參數中；兩次輸入不一致時不會建立帳號，請重新執行命令。成功啟動後，在瀏覽器開啟 `http://127.0.0.1:5000/`，選擇「教師登入」。
 
 執行測試（同一 cmd 視窗、已啟用 `.venv`）：
 
@@ -51,9 +51,9 @@ python -m flask --app guided_notes:create_app run
 python -m pytest
 ```
 
-## Notes 人工授權與驗收
+## 帳密教師的 Notes Desktop 授權與驗收
 
-在同一個 cmd 視窗關閉示範清單，並確認兩個 OAuth 環境變數已指向 repo 外的不同檔案。以下路徑是占位範例，已有設定可以沿用。
+本機使用帳密教師驗收時，須以 `GUIDED_NOTES_PASSWORD_LOGIN=1` 啟用帳密登入。在同一個 cmd 視窗關閉示範清單，並確認兩個 OAuth 環境變數已指向 repo 外的不同檔案。以下路徑是占位範例，已有設定可以沿用。
 
 ```bat
 set "GUIDED_NOTES_DEMO_CATALOG=0"
@@ -63,7 +63,7 @@ python -m flask --app guided_notes:create_app init-db
 python -m flask --app guided_notes:create_app notes authorize-sheets
 ```
 
-`init-db` 會補上 Notes 資料表並保留既有教師帳號。授權指令會開啟瀏覽器，請使用已列為測試使用者且能存取講義的 Google 帳號。授權成功後 token 會存到指定路徑。收到重新授權提示時，再執行同一指令。匯入和回填的 HTTP 請求不會開啟 Google 登入。
+`init-db` 會補上 Notes 資料表並保留既有教師帳號。授權指令會開啟瀏覽器，請使用已列為測試使用者且能存取講義的 Google 帳號。授權成功後 token 會存到指定路徑。帳密教師收到 Desktop 重新授權提示時，再執行同一指令。
 
 教師可從活動課程頁點選「匯入／管理講義」，進入 `/notes/courses/<course_id>` 匯入講義。若不經網頁、只想快速檢查講義能否辨識，也可從 `python -m flask --app guided_notes:create_app shell` 唯讀檢查一份測試講義。使用包含 `gid` 的分頁連結，下面的檢查會讀取該分頁並輸出題號與作答格數。
 
@@ -86,7 +86,7 @@ print([(question["display_number"], len(question["items"])) for question in ques
 
 ## 教師 Google 登入
 
-教師可在登入頁按「使用 Google 登入」，以 Google 帳號登入；帳號密碼登入仍保留，作為示範模式與備援。學生不需要 Google 帳號。
+教師可在登入頁按「使用 Google 登入」，以 Google 帳號登入。帳號密碼登入預設關閉，登入頁只顯示 Google 登入，與 SpecKit 組一致；本機測試或沒有 Google 設定時，可在啟動前設定 `set "GUIDED_NOTES_PASSWORD_LOGIN=1"` 開啟帳號密碼登入（只有值為 `1` 才開啟）。學生不需要 Google 帳號。
 
 1. 在 Google Cloud Console 建立 OAuth 用戶端，類型選「Web application」，範圍只需 `openid`、`email`、`profile`。
 2. 「已授權的重新導向 URI」加入以下兩個網址：

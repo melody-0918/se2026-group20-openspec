@@ -1,7 +1,7 @@
 """Teacher authentication routes and command line account creation."""
 
 import click
-from flask import Blueprint, flash, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import google_login
@@ -11,13 +11,22 @@ from .notes_import_flow import revoke_browser_session
 
 bp = Blueprint("auth", __name__)
 GENERIC_LOGIN_ERROR = "帳號或密碼錯誤。"
+PASSWORD_LOGIN_DISABLED_ERROR = "本系統僅提供 Google 登入，請使用 Google 帳號登入。"
+PASSWORD_LOGIN_HINT = "本機測試可設定環境變數 GUIDED_NOTES_PASSWORD_LOGIN=1 後重新啟動，以開啟帳號密碼登入。"
+
+
+def password_login_enabled() -> bool:
+    return bool(current_app.config.get("PASSWORD_LOGIN_ENABLED"))
 
 
 def render_login(error: str | None = None, error_code: str | None = None, status: int = 200):
     reason = google_login.unavailable_reason(request.host)
+    enabled = password_login_enabled()
     return render_template(
         "login.html", error=error, error_code=error_code,
         google_available=reason is None, google_unavailable_reason=reason,
+        password_login_enabled=enabled,
+        password_login_hint=PASSWORD_LOGIN_HINT if not enabled and reason is not None else None,
     ), status
 
 
@@ -28,6 +37,8 @@ def login():
 
 @bp.post("/login")
 def login_post():
+    if not password_login_enabled():
+        return render_login(PASSWORD_LOGIN_DISABLED_ERROR, "PASSWORD_LOGIN_DISABLED", 403)
     username = request.form.get("username", "").strip()
     password = request.form.get("password", "")
     teacher = get_db().execute(

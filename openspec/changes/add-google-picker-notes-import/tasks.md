@@ -27,6 +27,7 @@
 - OAuth、Drive、Google Sheets 及結算測試使用替身。覆蓋 scope、PKCE、身分、重連競爭、跨教師／課程和舊預覽拒絕。Google 教師零 Desktop fallback，帳密教師沿用原路徑。驗證個別 Sheets 請求在 401、403 或連線失敗時不會自動重送寫入。
 - Chromium 以 360 px 寬度驗證展開選單、Tab、Escape、焦點返回及窄視窗排版。以 Picker SDK 替身驗證阻擋、取消、重試及單選送出，並確認瀏覽器儲存區未保留 token。測試期間沒有呼叫真實 Google API。
 - Apply 階段的自動驗證使用替身。後續真實操作結果見下方人工驗收紀錄。
+- 整合包含 PR #18 的 main（`fdcee83`）後，完整 pytest 為 **263 passed**。新增受控整合測試，涵蓋帳密登入預設關閉、Google 登入後拒絕舊匯入流程、分開使用 Picker 與本人 Sheets 授權、保存講義版本及 Notes 回填回讀。帳密登入開啟時的既有 Desktop 測試亦通過，人工驗收項目仍依下方紀錄。
 
 ## 真實 Google 人工驗收紀錄
 

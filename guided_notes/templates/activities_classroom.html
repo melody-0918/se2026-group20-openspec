@@ -11,6 +11,7 @@
   <div class="button-link-group" role="group" aria-label="活動結果操作">
     <a class="button-link" href="{{ url_for('quiz.download_results_csv', activity_id=activity.id) }}">下載 CSV</a>
     <a class="button-link button-link--secondary" href="{{ url_for('notes.workspace', course_id=classroom.course_id) }}">回填至此課程的 Guided Notes</a>
+    <form class="writeback-preview-form" method="post" action="{{ url_for('notes.writeback_preview', course_id=classroom.course_id) }}" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="activity_id" value="{{ activity.id }}"><button>預覽回填講義</button></form>
   </div>
   <small>活動識別碼：{{ activity.id }}</small>
   {% endif %}
