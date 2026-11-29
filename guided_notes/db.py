@@ -194,6 +194,50 @@ CREATE TABLE IF NOT EXISTS notes_writeback_plans (
     attempted INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (teacher_id, activity_id)
 );
+
+CREATE TABLE IF NOT EXISTS notes_auth_instance (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    id TEXT NOT NULL
+);
+INSERT OR IGNORE INTO notes_auth_instance VALUES (1, lower(hex(randomblob(16))));
+
+CREATE TABLE IF NOT EXISTS notes_auth_sessions (
+    id TEXT PRIMARY KEY,
+    teacher_id INTEGER NOT NULL REFERENCES teachers(id),
+    expires REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notes_import_flows (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES notes_auth_sessions(id) ON DELETE CASCADE,
+    course_id TEXT NOT NULL REFERENCES courses(id),
+    kind TEXT NOT NULL CHECK (kind IN ('link', 'picker', 'writeback')),
+    spreadsheet_id TEXT,
+    sheet_hint INTEGER,
+    title TEXT NOT NULL DEFAULT '',
+    activity_id TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL DEFAULT 0,
+    preview_id TEXT UNIQUE REFERENCES notes_import_previews(id),
+    completed INTEGER NOT NULL DEFAULT 0,
+    expires REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notes_oauth_attempts (
+    state_hash TEXT PRIMARY KEY,
+    flow_id TEXT NOT NULL REFERENCES notes_import_flows(id) ON DELETE CASCADE,
+    purpose TEXT NOT NULL CHECK (purpose IN ('sheets', 'picker')),
+    expires REAL NOT NULL,
+    envelope BLOB
+);
+
+CREATE TABLE IF NOT EXISTS notes_google_grants (
+    teacher_id INTEGER NOT NULL REFERENCES teachers(id),
+    purpose TEXT NOT NULL CHECK (purpose IN ('sheets', 'picker')),
+    browser TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    envelope BLOB NOT NULL,
+    PRIMARY KEY (teacher_id, purpose, browser)
+);
 """
 
 SCHEMA_VERSION = 1
@@ -224,7 +268,7 @@ def close_db(_error: BaseException | None = None) -> None:
 def init_db() -> None:
     connection = connect_db()
     try:
-        connection.executescript(SCHEMA)
+        connection.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
         _ensure_activity_end_sequence(connection)
         connection.execute("CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER NOT NULL)")
         connection.execute(

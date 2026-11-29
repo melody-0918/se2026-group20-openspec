@@ -1,13 +1,22 @@
 """Notes Blueprint and teacher-scoped catalog interface."""
 
-from flask import Blueprint, current_app, jsonify, render_template, request, session
+import logging
+import os
+import re
 
+from flask import (
+    Blueprint, current_app, jsonify, redirect, render_template, request, session, url_for,
+)
+from itsdangerous import BadData, URLSafeTimedSerializer
+
+from . import notes_google_auth as google, notes_import_flow as flows
 from .db import get_db
 from .errors import AppError
-from .notes_format import catalog_questions, parse_layout
+from .notes_format import parse_layout
 from .notes_sheets import GoogleSheets, authorize_sheets, google_credentials_paths, source_from_link
 from .notes_store import (
-    create_import_preview, find_version, find_writeback_activity, save_import, teacher_versions, version_catalog,
+    create_import_preview, find_version, find_writeback_activity, layout_questions, save_import, teacher_versions,
+    version_catalog,
 )
 from .notes_writeback import EndedSnapshot, process_writeback
 from .pages import teacher_required
@@ -15,6 +24,33 @@ from .pages import teacher_required
 
 bp = Blueprint("notes", __name__)
 bp.cli.add_command(authorize_sheets)
+
+
+class _OAuthLogFilter(logging.Filter):
+    def filter(self, record):
+        message = record.getMessage()
+        redacted = re.sub(r"(/notes/oauth/(?:sheets|picker)/callback)\?[^\s\"']*", r"\1", message)
+        if redacted != message:
+            record.msg, record.args = redacted, ()
+        return True
+
+
+@bp.record_once
+def _protect_oauth_logs(_state):
+    logger = logging.getLogger("werkzeug")
+    if not any(isinstance(item, _OAuthLogFilter) for item in logger.filters):
+        logger.addFilter(_OAuthLogFilter())
+
+
+@bp.after_request
+def _protect_oauth_responses(response):
+    endpoint = request.endpoint or ""
+    if endpoint in {"notes.google_oauth_callback", "notes.google_oauth_start", "notes.picker_token"}:
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+    elif endpoint in {"notes.import_resume", "notes.picker_start", "notes.picker_select", "notes.import_reset"}:
+        response.headers["Referrer-Policy"] = "strict-origin"
+    return response
 
 _WRITEBACK_ERRORS = {
     "source_changed": (409, "SOURCE_PREVIEW_STALE", "來源已變更，請核對並確認新的回填預覽。"),
@@ -146,8 +182,14 @@ def _course_teacher(course_id: str) -> int:
     return teacher_id
 
 
-def _sheets():
-    return current_app.config.get("NOTES_SHEETS_FACTORY", GoogleSheets)()
+def _sheets(teacher_id):
+    if google.identity(teacher_id) is None:
+        return current_app.config.get("NOTES_SHEETS_FACTORY", GoogleSheets)()
+    flows.browser_session(teacher_id, create=True)
+    credentials, _ = google.grant(teacher_id, "sheets")
+    return current_app.config.get("NOTES_GOOGLE_SHEETS_FACTORY", GoogleSheets)(
+        access_token=credentials["access_token"],
+    )
 
 
 def _form() -> dict:
@@ -168,8 +210,91 @@ def _workspace(course_id: str, teacher_id: int, status_code: int = 200, **data):
     if request.is_json or request.accept_mimetypes.best == "application/json":
         return jsonify(data), status_code
     return render_template(
-        "notes.html", course_id=course_id, versions=teacher_versions(teacher_id, course_id), **data
+        "notes.html", course_id=course_id, versions=teacher_versions(teacher_id, course_id),
+        google_teacher=google.identity(teacher_id) is not None,
+        picker_configured=google.picker_ready() and google.allowed_origin(request.scheme, request.host), **data
     ), status_code
+
+
+def _with_flow(flow, **data):
+    return {"flow_id": flow["id"], **data}
+
+
+def _needs_grant(teacher_id, flow, purpose, error):
+    _require_course_access(teacher_id, flow["course_id"])
+    flow = flows.get_flow(teacher_id, flow["course_id"], flow["id"])
+    return _workspace(
+        flow["course_id"], teacher_id, error.status_code,
+        **_with_flow(flow, auth_purpose=purpose, error={"code": error.code, "message": error.message}),
+    )
+
+
+def _selection(data, fallback=None):
+    selection = data.get("sheet_id", fallback)
+    if selection is None or selection == "":
+        return None
+    if (type(selection) not in (str, int) or not str(selection).isascii()
+            or not str(selection).isdecimal() or len(str(selection)) > 10 or int(selection) > 2_147_483_647):
+        raise AppError("NOTES_SOURCE_INVALID", "請選擇有效的分頁。", 400)
+    return int(selection)
+
+
+def _preview_data(preview_id, title, source_title, layout, *, include_text):
+    return {
+        "preview_id": preview_id, "title": title, "source_title": source_title,
+        "question_count": len(layout), "submission_count": len(layout),
+        "item_count": sum(len(question["items"]) for question in layout),
+        "questions": layout_questions(layout, include_text=include_text),
+    }
+
+
+def _preview(course_id, teacher_id, sheets, spreadsheet_id, sheet_id, name, flow=None):
+    grid = sheets.read(spreadsheet_id, sheet_id)
+    layout = parse_layout(grid)
+    title = name or grid.title
+    bind = None
+    if flow is not None:
+        _require_course_access(teacher_id, course_id)
+
+        def bind(preview_id):
+            flows.attach_preview(teacher_id, flow, preview_id)
+
+    preview_id = create_import_preview(teacher_id, course_id, spreadsheet_id, sheet_id, title, layout, bind=bind)
+    data = {"import_review": _preview_data(preview_id, title, grid.title, layout, include_text=flow is not None)}
+    return _workspace(course_id, teacher_id, **(_with_flow(flow, **data) if flow is not None else data))
+
+
+def _google_import(teacher_id, flow, data):
+    if not flow["spreadsheet_id"] or flow["completed"] or flow["preview_id"]:
+        raise flows.stale()
+    course_id, spreadsheet_id = flow["course_id"], flow["spreadsheet_id"]
+    try:
+        sheets = _sheets(teacher_id)
+        tabs = sheets.tabs(spreadsheet_id)
+    except AppError as error:
+        if error.code in {"SHEETS_AUTH_REQUIRED", "NOTES_GOOGLE_SCOPE_INVALID"}:
+            return _needs_grant(teacher_id, flow, "sheets", error)
+        raise
+    _require_course_access(teacher_id, course_id)
+    flows.get_flow(teacher_id, course_id, flow["id"], revision=flow["revision"])
+    tab_ids = {tab["sheetId"] for tab in tabs}
+    if not tabs:
+        raise AppError("NOTES_SOURCE_INVALID", "試算表沒有可讀取的分頁。", 422)
+    sheet_id = _selection(data)
+    if sheet_id is None:
+        return _workspace(course_id, teacher_id, **_with_flow(
+            flow, tabs=tabs, preselected=flow["sheet_hint"] if flow["sheet_hint"] in tab_ids else None,
+            requested_title=flow["title"],
+        ))
+    if sheet_id not in tab_ids:
+        raise AppError("NOTES_SOURCE_INVALID", "找不到指定分頁，請重新選擇來源。", 404)
+    try:
+        title = _text(data, "title") if "title" in data else flow["title"]
+        return _preview(course_id, teacher_id, sheets, spreadsheet_id, sheet_id, title, flow)
+    except AppError as error:
+        if error.code in {"SHEETS_AUTH_REQUIRED", "NOTES_GOOGLE_SCOPE_INVALID"}:
+            return _needs_grant(teacher_id, flow, "sheets", error)
+        raise
 
 
 @bp.get("/courses/<course_id>")
@@ -185,20 +310,20 @@ def workspace(course_id: str):
 def import_preview(course_id: str):
     teacher_id = _course_teacher(course_id)
     data = _form()
+    if google.identity(teacher_id) is not None:
+        flow_id = _text(data, "flow_id")
+        if flow_id:
+            return _google_import(teacher_id, flows.get_flow(teacher_id, course_id, flow_id), data)
+        spreadsheet_id, hint = source_from_link(_text(data, "source"))
+        flow = flows.create_flow(teacher_id, course_id, "link", spreadsheet_id, hint, _text(data, "title"))
+        return _google_import(teacher_id, flow, {})
     source = _text(data, "source")
     spreadsheet_id, sheet_id = source_from_link(source)
     name = _text(data, "title")
-    selection = data.get("sheet_id")
-    if selection is not None and selection != "":
-        if type(selection) not in (str, int) or not str(selection).isascii() or not str(selection).isdecimal():
-            raise AppError("NOTES_SOURCE_INVALID", "請選擇有效的分頁。", 400)
-        try:
-            sheet_id = int(selection)
-        except ValueError:
-            raise AppError("NOTES_SOURCE_INVALID", "請選擇有效的分頁。", 400) from None
-        if sheet_id > 2_147_483_647:
-            raise AppError("NOTES_SOURCE_INVALID", "請選擇有效的分頁。", 400)
-    sheets = _sheets()
+    selection = _selection(data)
+    if selection is not None:
+        sheet_id = selection
+    sheets = _sheets(teacher_id)
     if sheet_id is None:
         tabs = sheets.tabs(spreadsheet_id)
         if not tabs:
@@ -206,26 +331,204 @@ def import_preview(course_id: str):
         if len(tabs) > 1:
             return _workspace(course_id, teacher_id, tabs=tabs, source=source, requested_title=name)
         sheet_id = tabs[0]["sheetId"]
-    grid = sheets.read(spreadsheet_id, sheet_id)
-    layout = parse_layout(grid)
-    title = name or grid.title
-    preview_id = create_import_preview(teacher_id, course_id, spreadsheet_id, sheet_id, title, layout)
-    return _workspace(
-        course_id, teacher_id, import_review={
-            "preview_id": preview_id, "title": title, "source_title": grid.title,
-            "question_count": len(layout), "submission_count": len(layout),
-            "item_count": sum(len(question["items"]) for question in layout),
-            "questions": catalog_questions(layout),
-        },
-    )
+    return _preview(course_id, teacher_id, sheets, spreadsheet_id, sheet_id, name)
 
 
 @bp.post("/courses/<course_id>/import/save")
 @teacher_required
 def import_save(course_id: str):
     teacher_id = _course_teacher(course_id)
-    import_id, import_version = save_import(teacher_id, course_id, _text(_form(), "preview_id"))
+    guard = None
+    if google.identity(teacher_id) is not None:
+        def guard(preview_id):
+            flows.confirm_preview(teacher_id, course_id, preview_id)
+
+    import_id, import_version = save_import(teacher_id, course_id, _text(_form(), "preview_id"), guard=guard)
     return _workspace(course_id, teacher_id, saved_version={"import_id": import_id, "import_version": import_version})
+
+
+def _google_teacher(course_id):
+    teacher_id = _course_teacher(course_id)
+    if google.identity(teacher_id) is None:
+        raise AppError("NOTES_GOOGLE_TEACHER_REQUIRED", "此操作需要 Google 教師身分。", 403)
+    return teacher_id
+
+
+def _resume(teacher_id, flow):
+    course_id = flow["course_id"]
+    if flow["kind"] == "writeback":
+        return _workspace(course_id, teacher_id, activity_id=flow["activity_id"])
+    if flow["spreadsheet_id"]:
+        return _workspace(course_id, teacher_id, **_with_flow(flow, resume_import=True))
+    try:
+        google.grant(teacher_id, "picker")
+    except AppError as error:
+        return _needs_grant(teacher_id, flow, "picker", error)
+    return _workspace(course_id, teacher_id, **_with_flow(flow, picker_open=True))
+
+
+@bp.post("/courses/<course_id>/import/picker")
+@teacher_required
+def picker_start(course_id):
+    teacher_id = _google_teacher(course_id)
+    if not google.picker_ready() or not google.allowed_origin(request.scheme, request.host):
+        error = google.unavailable()
+        return _workspace(course_id, teacher_id, error.status_code, error={"code": error.code, "message": error.message})
+    return _resume(teacher_id, flows.create_flow(teacher_id, course_id, "picker"))
+
+
+@bp.get("/courses/<course_id>/import/resume/<flow_id>")
+@teacher_required
+def import_resume(course_id, flow_id):
+    teacher_id = _google_teacher(course_id)
+    flow = flows.get_flow(teacher_id, course_id, flow_id)
+    issue = request.args.get("issue")
+    if issue:
+        try:
+            failed_flow, purpose, code, message, status = _oauth_notice().loads(issue, max_age=120)
+        except BadData:
+            raise flows.stale() from None
+        if failed_flow != flow_id:
+            raise flows.stale()
+        return _needs_grant(teacher_id, flow, purpose, AppError(code, message, status))
+    return _resume(teacher_id, flow)
+
+
+@bp.post("/courses/<course_id>/import/reset")
+@teacher_required
+def import_reset(course_id):
+    teacher_id = _google_teacher(course_id)
+    data = _form()
+    flow = flows.get_flow(teacher_id, course_id, _text(data, "flow_id"))
+    operation = _text(data, "operation")
+    if operation not in ("cancel", "change"):
+        raise AppError("NOTES_REQUEST_INVALID", "請選擇取消或更改分頁。", 400)
+    cancel = operation == "cancel"
+    flows.reset_preview(teacher_id, flow, cancel=cancel)
+    if cancel:
+        return _workspace(course_id, teacher_id)
+    return _resume(teacher_id, flows.get_flow(teacher_id, course_id, flow["id"]))
+
+
+def _oauth_redirect_uri(purpose):
+    return url_for("notes.google_oauth_callback", purpose=purpose, _external=True)
+
+
+@bp.post("/courses/<course_id>/import/oauth")
+@teacher_required
+def google_oauth_start(course_id):
+    teacher_id = _google_teacher(course_id)
+    data = _form()
+    flow = flows.get_flow(teacher_id, course_id, _text(data, "flow_id"))
+    purpose = _text(data, "purpose")
+    if purpose not in google.SCOPES or (purpose == "sheets" and not (flow["spreadsheet_id"] or flow["activity_id"])):
+        raise flows.stale()
+    try:
+        destination = google.authorize(teacher_id, flow, purpose, request.host, _oauth_redirect_uri(purpose))
+    except AppError as error:
+        return _needs_grant(teacher_id, flow, purpose, error)
+    return redirect(destination, code=303)
+
+
+@bp.get("/oauth/<purpose>/callback")
+@teacher_required
+def google_oauth_callback(purpose):
+    teacher_id = session["teacher_id"]
+    if purpose not in google.SCOPES or google.identity(teacher_id) is None:
+        return _stale_callback()
+    try:
+        flow, error = google.complete(teacher_id, purpose, request.args, _oauth_redirect_uri(purpose),
+                                      lambda course_id: _require_course_access(teacher_id, course_id))
+    except AppError as error:
+        flow = google.callback_flow(teacher_id, purpose, request.args.get("state", ""))
+        if flow is None or error.code == "NOTES_FLOW_STALE":
+            return _stale_callback()
+        return _oauth_failure(flow, purpose, error)
+    if error is not None:
+        return _oauth_failure(flow, purpose, error)
+    return _redirect_to_flow(flow)
+
+
+def _stale_callback():
+    if request.accept_mimetypes.best == "application/json":
+        raise flows.stale()
+    return redirect(url_for("notes.expired_callback"), code=303)
+
+
+@bp.get("/oauth/expired")
+@teacher_required
+def expired_callback():
+    raise flows.stale()
+
+
+def _redirect_to_flow(flow, **params):
+    return redirect(url_for("notes.import_resume", course_id=flow["course_id"], flow_id=flow["id"], **params), code=303)
+
+
+def _oauth_notice():
+    return URLSafeTimedSerializer(current_app.secret_key, salt="notes-oauth-notice")
+
+
+def _oauth_failure(flow, purpose, error):
+    # A callback may complete during logout. Do not write a new session cookie.
+    issue = _oauth_notice().dumps([flow["id"], purpose, error.code, error.message, error.status_code])
+    return _redirect_to_flow(flow, issue=issue)
+
+
+def _picker_ticket():
+    return URLSafeTimedSerializer(current_app.secret_key, salt="notes-picker-file-selection")
+
+
+def _picker_flow(teacher_id, course_id, data):
+    if not google.allowed_origin(request.scheme, request.host):
+        raise google.unavailable()
+    flow = flows.get_flow(teacher_id, course_id, _text(data, "flow_id"))
+    if flow["kind"] != "picker" or flow["spreadsheet_id"] or flow["completed"]:
+        raise flows.stale()
+    return flow
+
+
+@bp.post("/courses/<course_id>/import/picker/token")
+@teacher_required
+def picker_token(course_id):
+    teacher_id = _google_teacher(course_id)
+    flow = _picker_flow(teacher_id, course_id, _form())
+    credentials, revision = google.grant(teacher_id, "picker")
+    return jsonify(
+        access_token=credentials["access_token"], developer_key=os.environ[google.API_KEY],
+        app_id=os.environ[google.APP_ID], ticket=_picker_ticket().dumps([flow["id"], flow["revision"], revision]),
+    )
+
+
+@bp.post("/courses/<course_id>/import/picker/select")
+@teacher_required
+def picker_select(course_id):
+    teacher_id = _google_teacher(course_id)
+    data = _form()
+    flow = _picker_flow(teacher_id, course_id, data)
+    file_id = _text(data, "file_id")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", file_id):
+        raise AppError("NOTES_SOURCE_INVALID", "請選擇單一 Google 試算表。", 400)
+    try:
+        ticket = _picker_ticket().loads(_text(data, "ticket"), max_age=300)
+    except BadData:
+        raise flows.stale() from None
+    credentials, revision = google.grant(teacher_id, "picker")
+    if ticket != [flow["id"], flow["revision"], revision]:
+        raise flows.stale()
+    metadata = google.drive_file(file_id, credentials["access_token"])
+    if (not isinstance(metadata, dict) or metadata.get("id") != file_id
+            or metadata.get("mimeType") != "application/vnd.google-apps.spreadsheet"
+            or metadata.get("trashed") is not False):
+        raise AppError("NOTES_SOURCE_INVALID", "無法匯入此檔案，請選擇尚未移除的 Google 試算表。", 422)
+    _require_course_access(teacher_id, course_id)
+
+    def check_grant():
+        if google.grant(teacher_id, "picker", refresh=False)[1] != revision:
+            raise flows.stale()
+
+    flows.pick_source(teacher_id, flow, file_id, check_grant)
+    return _google_import(teacher_id, flows.get_flow(teacher_id, course_id, flow["id"]), {})
 
 
 def _writeback(course_id: str, *, confirm: bool):
@@ -252,7 +555,14 @@ def _writeback(course_id: str, *, confirm: bool):
         raise _activity_not_found()
     if (snapshot.import_id, snapshot.import_version) != (activity["import_id"], activity["import_version"]):
         raise AppError("RESULT_CATALOG_MISMATCH", "結算結果與活動固定的講義版本不符。", 409)
-    result = process_writeback(_sheets, snapshot, course_id, preview_id)
+    try:
+        result = process_writeback(lambda: _sheets(teacher_id), snapshot, course_id, preview_id)
+    except AppError as error:
+        if (error.code not in {"SHEETS_AUTH_REQUIRED", "NOTES_GOOGLE_SCOPE_INVALID"}
+                or google.identity(teacher_id) is None):
+            raise
+        flow = flows.create_flow(teacher_id, course_id, "writeback", activity_id=activity_id)
+        return _needs_grant(teacher_id, flow, "sheets", error)
     data = {"writeback_review": result, "activity_id": activity_id}
     if result["status"] in _WRITEBACK_ERRORS:
         status_code, code, message = _WRITEBACK_ERRORS[result["status"]]

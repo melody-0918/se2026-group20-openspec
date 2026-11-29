@@ -15,7 +15,7 @@ Foundation 的 `list_available_catalogs(teacher_id)` 和 `get_catalog(teacher_id
 
 程式只從環境變數讀取設定。啟動必須設定 `GUIDED_NOTES_SECRET_KEY` 和 `GUIDED_NOTES_DATABASE`；缺少時會指出變數名稱與設定方式。`GUIDED_NOTES_DEMO_CATALOG` 設為 `1` 才啟用示範清單。`.env.example` 僅供參考，不會自動載入，也不能放入真實值。
 
-Google OAuth client 檔與 token 必須存放在 repo 外。Notes 呼叫 Google Sheets 或執行本機授權時會讀取 `NOTES_GOOGLE_CLIENT_SECRETS` 與 `NOTES_GOOGLE_TOKEN`，啟動程式和讀取已保存的講義版本只需要共用設定。
+Google OAuth client 檔、Desktop token、Fernet key 與實際授權資料庫必須存放在 repo 外。帳密教師的 Notes 使用 `NOTES_GOOGLE_CLIENT_SECRETS` 與 `NOTES_GOOGLE_TOKEN`。Google 教師使用個別授權，啟動程式和瀏覽已保存的講義版本皆無須進行 Google 授權。
 
 `.gitignore` 排除 `.env`、`*.sqlite3`、`instance/`、`.venv/`、憑證與 token 檔。請勿將實際密碼、secret key、OAuth 檔案或資料庫加入版本控制。
 
@@ -51,9 +51,9 @@ python -m flask --app guided_notes:create_app run
 python -m pytest
 ```
 
-## Notes 人工授權與驗收
+## 帳密教師的 Notes Desktop 授權與驗收
 
-在同一個 cmd 視窗關閉示範清單，並確認兩個 OAuth 環境變數已指向 repo 外的不同檔案。以下路徑是占位範例，已有設定可以沿用。
+本機使用帳密教師驗收時，須以 `GUIDED_NOTES_PASSWORD_LOGIN=1` 啟用帳密登入。在同一個 cmd 視窗關閉示範清單，並確認兩個 OAuth 環境變數已指向 repo 外的不同檔案。以下路徑是占位範例，已有設定可以沿用。
 
 ```bat
 set "GUIDED_NOTES_DEMO_CATALOG=0"
@@ -63,7 +63,7 @@ python -m flask --app guided_notes:create_app init-db
 python -m flask --app guided_notes:create_app notes authorize-sheets
 ```
 
-`init-db` 會補上 Notes 資料表並保留既有教師帳號。授權指令會開啟瀏覽器，請使用已列為測試使用者且能存取講義的 Google 帳號。授權成功後 token 會存到指定路徑。收到重新授權提示時，再執行同一指令。匯入和回填的 HTTP 請求不會開啟 Google 登入。
+`init-db` 會補上 Notes 資料表並保留既有教師帳號。授權指令會開啟瀏覽器，請使用已列為測試使用者且能存取講義的 Google 帳號。授權成功後 token 會存到指定路徑。帳密教師收到 Desktop 重新授權提示時，再執行同一指令。
 
 教師可從活動課程頁點選「匯入／管理講義」，進入 `/notes/courses/<course_id>` 匯入講義。若不經網頁、只想快速檢查講義能否辨識，也可從 `python -m flask --app guided_notes:create_app shell` 唯讀檢查一份測試講義。使用包含 `gid` 的分頁連結，下面的檢查會讀取該分頁並輸出題號與作答格數。
 
@@ -105,8 +105,18 @@ python -m flask --app guided_notes:create_app run
 - 教師以 Google 驗證後的帳號識別（`sub`），不以 email 判斷；第一次登入會建立新教師，之後回到同一位教師。
 - 由 Google 登入建立的教師不能用帳號密碼登入；`create-teacher` 不接受以 `google:` 開頭的帳號。
 - 登出只登出本系統，不會登出 Google，也不影響同一瀏覽器的學生加入紀錄。
-- Google 登入不等於取得 Google Sheets 權限；Notes 仍使用上一節的 `NOTES_GOOGLE_*` 授權方式。
+- Google 登入只建立教師身分。Google 教師在課程講義管理頁連接本人的 Sheets，帳密教師沿用上一節的 `NOTES_GOOGLE_*` Desktop 授權。
 - `pytest` 以替身取代 Google 的 token 交換與 ID token 驗證，不連網、不需要真實憑證。
+
+### Google 教師的講義匯入
+
+1. 在教學或 Demo 環境先備份 SQLite，再依專案既有啟動方式執行 `flask --app guided_notes init-db`。這會新增 Notes 授權與流程資料表，保留既有紀錄。將 `GUIDED_NOTES_GOOGLE_TOKEN_KEY_FILE` 設為 repo 外的 Fernet key 檔。使用 `cryptography.fernet.Fernet.generate_key()` 產生並直接寫入私人檔案，限制檔案只供執行程式的帳號讀取，且將金鑰與資料庫分開備份。
+2. 在既有 Web OAuth client 加入 `http://127.0.0.1:5000/notes/oauth/sheets/callback` 或 `http://localhost:5000/notes/oauth/sheets/callback`。保留原教師登入 callback。將驗收帳號加入 Google Cloud consent 的測試使用者，並啟用 Sheets API。
+3. Google Picker 使用同一 Cloud project 的另一個 **Web application** client。設定 `GUIDED_NOTES_GOOGLE_PICKER_CLIENT_SECRETS`、`GUIDED_NOTES_PICKER_API_KEY`、`GUIDED_NOTES_PICKER_APP_ID`，其中 App ID 是該 project 的數字編號。開啟 Drive API 與 Google Picker API。Picker OAuth client 登記同一主機的 `/notes/oauth/picker/callback`，並登記使用的 JavaScript origin（`http://127.0.0.1:5000` 或 `http://localhost:5000`）。API key 依 Google Cloud 限制到實際使用的網站來源及 Google Picker API。整個授權流程使用同一個 origin。
+4. 教師進入課程的「匯入／管理講義」，展開「＋匯入講義」。貼連結會在第一次讀取前提示連接本人的 Sheets；從 Google 雲端選擇會先取得獨立的選檔授權。選檔後在同課程選分頁、預覽並保存。Picker 未設定時，仍可使用個別 Sheets 授權貼連結。
+5. 若 Google 拒絕授權或權限過期，使用原 Google 教師帳號重連，再重新預覽。回填仍須教師明確確認。若無法解密，先核對並恢復同一把私有 Fernet key，使用另一把 key 無法讀取已加密的憑證。停用 Picker 時，移除 Picker 配置即可保留本人 Sheets 貼連結路徑。若有代理伺服器，請停記或遮蔽兩個 Notes OAuth callback 的 query，停用 HTTP body／Authorization 等偵錯記錄，勿分享含憑證的開發者工具輸出。
+
+Google Cloud 的實際窄 scope、選檔及真實 Sheets 權限驗收須使用測試帳號與試算表副本，並與替身測試分開記錄。
 
 ## 開發流程
 

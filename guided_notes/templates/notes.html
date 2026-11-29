@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Guided Notes 講義</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+  {% if google_teacher %}
+    <script src="{{ url_for('static', filename='notes_picker.js') }}" defer></script>
+  {% endif %}
 </head>
 <body>
 <main>
@@ -15,20 +18,71 @@
   </p>
 
   <h2>匯入</h2>
-  <form method="post" action="{{ url_for('notes.import_preview', course_id=course_id) }}">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <label>Google Sheets 連結或 ID <input name="source" required></label>
-    <label>講義名稱（選填）<input name="title"></label>
-    <button>預覽</button>
-  </form>
+  {% if error %}<p role="alert" data-error-code="{{ error.code }}">{{ error.message }}</p>{% endif %}
+  {% if google_teacher %}
+    <details id="notes-import-menu" {% if flow_id %}open{% endif %}>
+      <summary>＋匯入講義</summary>
+      <form method="post" action="{{ url_for('notes.picker_start', course_id=course_id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button {% if not picker_configured %}disabled{% endif %}>從 Google 雲端選擇</button>
+        {% if not picker_configured %}<p>Google 選檔尚未設定，仍可貼連結匯入。</p>{% endif %}
+      </form>
+  {% endif %}
+    <form method="post" action="{{ url_for('notes.import_preview', course_id=course_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Google Sheets 連結或 ID <input name="source" required></label>
+      <label>講義名稱（選填）<input name="title"></label>
+      <button>{{ '貼連結匯入' if google_teacher else '預覽' }}</button>
+    </form>
+  {% if google_teacher %}</details>{% endif %}
+  {% if auth_purpose %}
+    <form method="post" action="{{ url_for('notes.google_oauth_start', course_id=course_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="flow_id" value="{{ flow_id }}">
+      <input type="hidden" name="purpose" value="{{ auth_purpose }}">
+      <button>{{ '授權 Google 選檔' if auth_purpose == 'picker' else '連接 Google Sheets' }}</button>
+    </form>
+  {% endif %}
+  {% if picker_open %}
+    <form method="post" id="notes-picker-form" action="{{ url_for('notes.picker_select', course_id=course_id) }}"
+          data-token-url="{{ url_for('notes.picker_token', course_id=course_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="flow_id" value="{{ flow_id }}">
+      <input type="hidden" name="file_id">
+      <input type="hidden" name="ticket">
+      <button type="button">開啟 Google 選檔</button>
+      <p role="status" aria-live="polite"></p>
+    </form>
+    <form method="post" action="{{ url_for('notes.google_oauth_start', course_id=course_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="flow_id" value="{{ flow_id }}">
+      <input type="hidden" name="purpose" value="picker">
+      <button>重新授權選檔</button>
+    </form>
+  {% endif %}
+  {% if resume_import %}
+    <form method="post" action="{{ url_for('notes.import_preview', course_id=course_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="flow_id" value="{{ flow_id }}">
+      <button>繼續選擇分頁</button>
+    </form>
+  {% endif %}
   {% if tabs %}
     <form method="post" action="{{ url_for('notes.import_preview', course_id=course_id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <input type="hidden" name="source" value="{{ source }}">
-      <input type="hidden" name="title" value="{{ requested_title }}">
+      {% if flow_id %}
+        <input type="hidden" name="flow_id" value="{{ flow_id }}">
+        <label>講義名稱（選填）<input name="title" value="{{ requested_title }}"></label>
+      {% else %}
+        <input type="hidden" name="source" value="{{ source }}">
+        <input type="hidden" name="title" value="{{ requested_title }}">
+      {% endif %}
       <label>來源分頁
         <select name="sheet_id">
-          {% for tab in tabs %}<option value="{{ tab.sheetId }}">{{ tab.title }}</option>{% endfor %}
+          {% if flow_id and preselected is none %}<option value="">請選擇分頁</option>{% endif %}
+          {% for tab in tabs %}
+            <option value="{{ tab.sheetId }}" {% if flow_id and tab.sheetId == preselected %}selected{% endif %}>{{ tab.title }}</option>
+          {% endfor %}
         </select>
       </label>
       <button>預覽所選分頁</button>
@@ -40,7 +94,12 @@
     <ul>
       {% for question in import_review.questions %}
         <li>第 {{ question.display_number }} 題
-          {% if question.type == 'group' %}
+          {% if flow_id %}
+            <p style="white-space: pre-wrap">{{ question.question_text }}</p>
+            {% if question.type == 'group' %}
+              <ul>{% for item in question['items'] %}<li style="white-space: pre-wrap">{{ item.label }} {{ item.item_text }}</li>{% endfor %}</ul>
+            {% endif %}
+          {% elif question.type == 'group' %}
             {% for item in question['items'] %}{{ item.label }}{% endfor %}
           {% endif %}
         </li>
@@ -50,6 +109,14 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="preview_id" value="{{ import_review.preview_id }}">
       <button>保存講義版本</button>
+    </form>
+  {% endif %}
+  {% if flow_id %}
+    <form method="post" action="{{ url_for('notes.import_reset', course_id=course_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="flow_id" value="{{ flow_id }}">
+      {% if import_review %}<button name="operation" value="change">更改分頁或講義名稱</button>{% endif %}
+      <button name="operation" value="cancel">取消並返回課程講義</button>
     </form>
   {% endif %}
 
