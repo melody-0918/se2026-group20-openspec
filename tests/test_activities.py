@@ -449,6 +449,85 @@ def test_browser_app_errors_render_chinese_html_with_contextual_return_links(app
     assert f'href="/activities/teacher/classrooms/{classroom}"' in conflict_text
 
 
+def _login_teacher(client, username):
+    import re
+
+    login_page = client.get("/login")
+    csrf = re.search(rb'name="csrf_token" value="([^"]+)', login_page.data).group(1).decode()
+    assert client.post("/login", data={"csrf_token": csrf, "username": username, "password": "pw"}).status_code == 302
+
+
+def test_resource_not_found_teacher_pages_return_to_teacher_home(app):
+    teacher(app, "teacher_a")
+    owner_b = teacher(app, "teacher_b")
+    course_b, classroom_b, _ = setup_catalog(app, owner_b)
+    client = app.test_client()
+    _login_teacher(client, "teacher_a")
+
+    cases = [
+        (f"/activities/teacher/classrooms/{classroom_b}", f"/activities/teacher/classrooms/{classroom_b}"),
+        (f"/activities/teacher/courses/{course_b}", f"/activities/teacher/courses/{course_b}"),
+        ("/activities/teacher/classrooms/missing-classroom", "/activities/teacher/classrooms/missing-classroom"),
+        ("/activities/teacher/courses/missing-course", "/activities/teacher/courses/missing-course"),
+    ]
+    for url, own_link in cases:
+        response = client.get(url)
+        text = response.get_data(as_text=True)
+        assert response.status_code == 404 and response.content_type.startswith("text/html"), url
+        assert "RESOURCE_NOT_FOUND" in text and "返回教師首頁" in text, url
+        assert 'href="/teacher"' in text, url
+        assert f'href="{own_link}"' not in text, url
+        assert "返回課堂控制頁" not in text and "返回課程頁" not in text, url
+
+    home = client.get("/teacher")
+    assert home.status_code == 200
+
+
+def test_other_errors_in_own_classroom_keep_classroom_and_student_return_links(app):
+    import re
+
+    owner = teacher(app, "teacher")
+    _, classroom, _ = setup_catalog(app, owner)
+    with app.app_context():
+        first = activities.create_activity(owner, classroom, "demo-guided-notes", "1", "第一個")
+        second = activities.create_activity(owner, classroom, "demo-guided-notes", "1", "第二個")
+        activities.start_activity(owner, classroom, first)
+    client = app.test_client()
+    _login_teacher(client, "teacher")
+    classroom_link = f'href="/activities/teacher/classrooms/{classroom}"'
+
+    classroom_page = client.get(f"/activities/teacher/classrooms/{classroom}")
+    csrf = re.search(rb'name="csrf_token" value="([^"]+)', classroom_page.data).group(1).decode()
+    conflict = client.post(
+        f"/activities/teacher/classrooms/{classroom}/activities/{second}/start",
+        data={"csrf_token": csrf},
+    )
+    conflict_text = conflict.get_data(as_text=True)
+    assert conflict.status_code == 409 and "ACTIVITY_ALREADY_ACTIVE" in conflict_text
+    assert "返回課堂控制頁" in conflict_text and classroom_link in conflict_text
+    assert 'href="/teacher"' not in conflict_text
+
+    with app.app_context():
+        activities.close_classroom(owner, classroom)
+    closed = client.post(
+        f"/activities/teacher/classrooms/{classroom}/activities",
+        data={"csrf_token": csrf, "import_id": "demo-guided-notes", "import_version": "1", "title": "新活動"},
+    )
+    closed_text = closed.get_data(as_text=True)
+    assert closed.status_code == 409 and "CLASSROOM_CLOSED" in closed_text
+    assert "返回課堂控制頁" in closed_text and classroom_link in closed_text
+    assert 'href="/teacher"' not in closed_text
+
+    student = app.test_client()
+    join_page = student.get("/activities/join")
+    csrf = re.search(rb'name="csrf_token" value="([^"]+)', join_page.data).group(1).decode()
+    bad_join = student.post("/activities/join", data={
+        "csrf_token": csrf, "join_code": "AAAAAA", "team_name": "Alpha"})
+    bad_join_text = bad_join.get_data(as_text=True)
+    assert bad_join.status_code == 404 and "返回學生加入頁" in bad_join_text
+    assert 'href="/activities/join"' in bad_join_text and 'href="/teacher"' not in bad_join_text
+
+
 def test_api_app_errors_remain_json(app):
     def fail_api():
         raise AppError("API_FAILURE", "API 錯誤。", 422)

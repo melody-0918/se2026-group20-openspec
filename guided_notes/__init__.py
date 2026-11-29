@@ -61,6 +61,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         elif endpoint in {"activities.student_join", "activities.student_join_page", "activities.student_page"}:
             return_url = url_for("activities.student_join_page")
             return_label = "返回學生加入頁"
+        elif error.code == "RESOURCE_NOT_FOUND":
+            # The resource is inaccessible to this teacher, so linking back to it would loop.
+            return_url = url_for("pages.teacher_home")
+            return_label = "返回教師首頁"
         elif endpoint in {"activities.teacher_courses", "activities.teacher_create_course"}:
             return_url = url_for("activities.teacher_courses")
             return_label = "返回課程列表"
