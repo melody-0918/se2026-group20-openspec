@@ -19,6 +19,24 @@
 </section>
 {% if classroom.status == 'open' %}<form method="post" action="{{ url_for('activities.teacher_transition_activity', classroom_id=classroom.id, activity_id=activity.id, action='start') }}" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button {% if activity.status != 'preparing' %}disabled{% endif %}>開始</button></form>
 <form method="post" action="{{ url_for('activities.teacher_transition_activity', classroom_id=classroom.id, activity_id=activity.id, action='end') }}" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button {% if activity.status not in ('preparing', 'active') %}disabled{% endif %}>結束</button></form>{% endif %}</li>{% else %}<li>尚無活動</li>{% endfor %}</ul>
+{% if classroom.status == 'open' %}<section id="discussion" aria-labelledby="discussion-heading"
+  data-state-url="{{ url_for('discussion.teacher_state_api', classroom_id=classroom.id) }}"
+  data-candidates-url="{{ url_for('discussion.candidates_api', classroom_id=classroom.id, activity_id='ACTIVITY') }}"
+  data-preview-url="{{ url_for('discussion.preview_api', classroom_id=classroom.id, activity_id='ACTIVITY') }}"
+  data-publish-url="{{ url_for('discussion.publish_api', classroom_id=classroom.id) }}"
+  data-close-url="{{ url_for('discussion.close_api', classroom_id=classroom.id) }}"
+  data-classroom-id="{{ classroom.id }}">
+<h2 id="discussion-heading">挑選匿名講評</h2>
+<p><label>已結束活動 <select id="discussion-activity"><option value="">請選擇已結束活動</option>{% for activity in classroom.activities if activity.status == 'ended' %}<option value="{{ activity.id }}">{{ activity.title }}</option>{% endfor %}</select></label>
+<label>題目 <select id="discussion-question" disabled></select></label></p>
+<fieldset id="discussion-candidates"><legend>勾選要講評的答案</legend></fieldset>
+<p><button type="button" id="discussion-preview-button" disabled>預覽匿名卡片</button>
+<button type="button" id="discussion-publish" disabled>顯示到學生畫面</button></p>
+<div id="discussion-preview" aria-live="polite"></div>
+<p id="discussion-message" role="status"></p>
+<h3>目前公開中</h3><div id="discussion-current"></div>
+<p><button type="button" id="discussion-close" disabled>關閉講評</button></p>
+</section>{% endif %}
 {% if classroom.status == 'open' %}<h2>建立活動</h2>{% if classroom.has_unfinished_activity %}<p id="create-activity-hint" role="status">請先結束目前的活動</p>{% endif %}<form method="post" action="{{ url_for('activities.teacher_create_activity', classroom_id=classroom.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><fieldset id="create-activity-fields" {% if classroom.has_unfinished_activity %}disabled{% endif %}><label>題目清單 <select name="catalog_key" required>{% for item in catalogs %}<option value="{{ item.import_id }}|{{ item.import_version }}">{{ item.title }}（{{ item.import_version }}）</option>{% endfor %}</select></label><label>活動名稱（可留空） <input name="title" maxlength="100"></label><input type="hidden" name="import_id"><input type="hidden" name="import_version"><button>建立</button></fieldset></form>
 <form method="post" action="{{ url_for('activities.teacher_close_classroom', classroom_id=classroom.id) }}" onsubmit="return confirm('確定關閉課堂？');"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button>關閉課堂</button></form>{% endif %}
 <p><a class="button-link button-link--secondary" href="{{ url_for('activities.teacher_course', course_id=classroom.course_id) }}">回課程</a></p></main>
@@ -34,4 +52,60 @@ let nextPresenceRequestSequence=0, appliedPresenceRequestSequence=0;
 async function refreshPresence(){const sequence=++nextPresenceRequestSequence;try{const response=await fetch(presenceSection.dataset.url,{cache:'no-store'});if(!response.ok)throw new Error('presence request failed');const data=await response.json();if(sequence<=appliedPresenceRequestSequence)return;appliedPresenceRequestSequence=sequence;presenceList.replaceChildren();for(const team of data.teams){const item=document.createElement('li');item.dataset.teamId=team.team_id;item.textContent=`${team.team_name}：${team.online_count} 人在線`;presenceList.append(item);}if(!data.teams.length){const item=document.createElement('li');item.textContent='尚無組別';presenceList.append(item);}presenceStale.hidden=true;}catch(_){if(sequence<=appliedPresenceRequestSequence)return;appliedPresenceRequestSequence=sequence;presenceStale.hidden=false;}}
 refreshPresence();setInterval(refreshPresence,1000);
 setInterval(async()=>{try{const r=await fetch({{ url_for('activities.teacher_state_api', classroom_id=classroom.id)|tojson }},{cache:'no-store'});if(r.ok){const d=await r.json();if(d.state_version>version)location.reload();}}catch(_){ }},1000);
-</script></body></html>
+</script>
+<script src="{{ url_for('static', filename='discussion.js') }}"></script>
+<script>
+// SpecKit 016: teacher discussion wall panel. Publishing does not bump state_version,
+// so this page is not reloaded by its own publish/close.
+(function(){
+const section=document.getElementById('discussion');if(!section)return;
+const csrf={{ csrf_token()|tojson }};
+const STALE_MESSAGE='講評已在其他分頁更新，請重新整理';
+const draftKey='discussion-draft:'+section.dataset.classroomId;
+const activitySelect=document.getElementById('discussion-activity');
+const questionSelect=document.getElementById('discussion-question');
+const candidateBox=document.getElementById('discussion-candidates');
+const previewButton=document.getElementById('discussion-preview-button');
+const publishButton=document.getElementById('discussion-publish');
+const closeButton=document.getElementById('discussion-close');
+const previewBox=document.getElementById('discussion-preview');
+const currentBox=document.getElementById('discussion-current');
+const message=document.getElementById('discussion-message');
+let discussionVersion=null, candidateData=null;
+function readDraft(){try{return JSON.parse(sessionStorage.getItem(draftKey)||'null');}catch(_){return null;}}
+function writeDraft(){try{sessionStorage.setItem(draftKey,JSON.stringify({activity_id:activitySelect.value,question_id:questionSelect.value,submissions:selectedSubmissions()}));}catch(_){}}
+function setMessage(text){message.textContent=text||'';}
+async function callApi(url,options){const response=await fetch(url,Object.assign({cache:'no-store'},options||{}));let body=null;try{body=await response.json();}catch(_){body=null;}
+ if(!response.ok){const error=new Error(body&&body.error?body.error.message:'操作失敗，請稍後再試。');error.code=body&&body.error?body.error.code:null;throw error;}return body;}
+function postJson(url,payload){return callApi(url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(payload)});}
+function renderCurrent(state){discussionVersion=state.version;currentBox.replaceChildren();closeButton.disabled=!state.open;
+ if(!state.open){currentBox.append(Object.assign(document.createElement('p'),{textContent:'目前沒有公開的講評'}));return;}
+ const mapping=document.createElement('ul');for(const card of state.cards||[]){mapping.append(Object.assign(document.createElement('li'),{textContent:card.label+'：'+card.team_name}));}
+ const cards=document.createElement('div');renderDiscussionContent(cards,state.content);currentBox.append(mapping,cards);}
+function selectedSubmissions(){return Array.from(candidateBox.querySelectorAll('input[type="checkbox"]:checked')).map(input=>Number(input.value));}
+function updateButtons(){const count=selectedSubmissions().length;previewButton.disabled=!count;publishButton.disabled=!count;}
+function currentQuestion(){return candidateData?candidateData.questions.find(q=>q.question_id===questionSelect.value):null;}
+function renderCandidates(draft){candidateBox.querySelectorAll('label,br,p').forEach(node=>node.remove());previewBox.replaceChildren();const question=currentQuestion();
+ if(question){const keep=new Set(draft&&draft.question_id===question.question_id&&Array.isArray(draft.submissions)?draft.submissions:[]);
+  for(const candidate of question.candidates){const label=document.createElement('label');label.className='discussion-candidate';const input=document.createElement('input');input.type='checkbox';input.value=String(candidate.submission_pk);input.checked=keep.has(candidate.submission_pk);input.addEventListener('change',()=>{writeDraft();updateButtons();});
+   label.append(input,document.createTextNode(' '+candidate.team_name+'：'+candidate.answers.map(a=>(a.label?a.label+' ':'')+a.text).join('／')));candidateBox.append(label,document.createElement('br'));}
+  if(!question.candidates.length)candidateBox.append(Object.assign(document.createElement('p'),{textContent:'此題無人作答，不能發布'}));}
+ updateButtons();}
+async function loadCandidates(activityId,draft){questionSelect.replaceChildren();questionSelect.disabled=true;candidateData=null;renderCandidates(null);if(!activityId)return;
+ try{candidateData=await callApi(section.dataset.candidatesUrl.replace('ACTIVITY',encodeURIComponent(activityId)));}catch(error){setMessage(error.message);return;}
+ for(const question of candidateData.questions){const option=document.createElement('option');option.value=question.question_id;option.textContent='題號 '+question.display_number+(question.candidates.length?'':'（無人作答）');questionSelect.append(option);}
+ questionSelect.disabled=false;const wanted=draft&&candidateData.questions.some(q=>q.question_id===draft.question_id)?draft.question_id:(candidateData.questions.find(q=>q.candidates.length)||candidateData.questions[0]||{}).question_id;
+ if(wanted)questionSelect.value=wanted;renderCandidates(draft);}
+activitySelect.addEventListener('change',async()=>{setMessage('');await loadCandidates(activitySelect.value,null);writeDraft();});
+questionSelect.addEventListener('change',()=>{setMessage('');renderCandidates(null);writeDraft();});
+previewButton.addEventListener('click',async()=>{const params=new URLSearchParams([['question_id',questionSelect.value]].concat(selectedSubmissions().map(pk=>['submission',String(pk)])));
+ try{const data=await callApi(section.dataset.previewUrl.replace('ACTIVITY',encodeURIComponent(activitySelect.value))+'?'+params.toString());renderDiscussionContent(previewBox,data.content);setMessage('以下為學生將看到的內容');}catch(error){setMessage(error.message);}});
+publishButton.addEventListener('click',async()=>{try{const data=await postJson(section.dataset.publishUrl,{activity_id:activitySelect.value,question_id:questionSelect.value,submissions:selectedSubmissions(),expected_version:discussionVersion});renderCurrent(data);renderDiscussionContent(previewBox,data.content);setMessage('已顯示到學生畫面');}
+ catch(error){setMessage(error.code==='DISCUSSION_STALE'?STALE_MESSAGE:error.message);}});
+closeButton.addEventListener('click',async()=>{try{renderCurrent(await postJson(section.dataset.closeUrl,{expected_version:discussionVersion}));setMessage('已關閉講評');}
+ catch(error){setMessage(error.code==='DISCUSSION_STALE'?STALE_MESSAGE:error.message);}});
+(async function init(){try{renderCurrent(await callApi(section.dataset.stateUrl));}catch(error){setMessage(error.message);}
+ const draft=readDraft();if(draft&&draft.activity_id&&Array.from(activitySelect.options).some(o=>o.value===draft.activity_id)){activitySelect.value=draft.activity_id;await loadCandidates(draft.activity_id,draft);}})();
+})();
+</script>
+</body></html>

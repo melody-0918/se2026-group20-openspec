@@ -142,6 +142,24 @@ CREATE TABLE IF NOT EXISTS quiz_answers (
     PRIMARY KEY (submission_pk, item_id)
 );
 
+CREATE TABLE IF NOT EXISTS classroom_discussions (
+    classroom_id TEXT PRIMARY KEY REFERENCES classrooms(id),
+    version INTEGER NOT NULL DEFAULT 0 CHECK (version >= 0),
+    status TEXT NOT NULL DEFAULT 'closed' CHECK (status IN ('open', 'closed')),
+    activity_id TEXT REFERENCES activities(id),
+    question_id TEXT,
+    payload_json TEXT,
+    published_at TEXT,
+    closed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS classroom_discussion_cards (
+    classroom_id TEXT NOT NULL REFERENCES classrooms(id),
+    position INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    submission_pk INTEGER NOT NULL REFERENCES quiz_submissions(id),
+    PRIMARY KEY (classroom_id, position)
+);
+
 CREATE TABLE IF NOT EXISTS notes_versions (
     import_id TEXT NOT NULL,
     import_version INTEGER NOT NULL,

@@ -342,3 +342,25 @@ code {
     white-space: nowrap;
   }
 }
+
+/* SpecKit 016: anonymous discussion wall cards */
+.discussion-cards {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.discussion-card {
+  padding: 0.75rem 1rem;
+  border: 1px solid #d6dee8;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.discussion-card h4 {
+  margin: 0 0 0.4rem;
+}
+
+.discussion-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
