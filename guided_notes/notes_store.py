@@ -18,7 +18,15 @@ def teacher_versions(teacher_id: int, course_id: str | None = None) -> list:
 
 
 def version_catalog(version, *, include_text: bool = False) -> dict:
-    layout = json.loads(version["layout"])
+    return {
+        "import_id": version["import_id"],
+        "import_version": str(version["import_version"]),
+        "title": version["title"],
+        "questions": layout_questions(json.loads(version["layout"]), include_text=include_text),
+    }
+
+
+def layout_questions(layout, *, include_text: bool = False) -> list:
     questions = catalog_questions(layout)
     if include_text:
         for question, source in zip(questions, layout):
@@ -26,12 +34,7 @@ def version_catalog(version, *, include_text: bool = False) -> dict:
             if question["type"] == "group":
                 for item, source_item in zip(question["items"], source["items"]):
                     item["item_text"] = _display_text(source_item)
-    return {
-        "import_id": version["import_id"],
-        "import_version": str(version["import_version"]),
-        "title": version["title"],
-        "questions": questions,
-    }
+    return questions
 
 
 def _display_text(source: dict) -> str:
@@ -59,19 +62,23 @@ def find_writeback_activity(teacher_id: int, course_id: str, activity_id: str):
 
 
 def create_import_preview(teacher_id: int, course_id: str, spreadsheet_id: str, sheet_id: int,
-                          title: str, layout: list[dict]) -> str:
+                          title: str, layout: list[dict], *, bind=None) -> str:
     preview_id = uuid4().hex
     db = get_db()
     with db:
+        if bind is not None:
+            db.execute("BEGIN IMMEDIATE")
         db.execute(
             """INSERT INTO notes_import_previews (id, teacher_id, course_id, spreadsheet_id, sheet_id, title, layout)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (preview_id, teacher_id, course_id, spreadsheet_id, sheet_id, title, json.dumps(layout, ensure_ascii=False)),
         )
+        if bind is not None:
+            bind(preview_id)
     return preview_id
 
 
-def save_import(teacher_id: int, course_id: str, preview_id: str) -> tuple[str, str]:
+def save_import(teacher_id: int, course_id: str, preview_id: str, *, guard=None) -> tuple[str, str]:
     db = get_db()
     with db:
         # Reserve the version number and consume the preview in the same transaction.
@@ -82,6 +89,8 @@ def save_import(teacher_id: int, course_id: str, preview_id: str) -> tuple[str, 
         ).fetchone()
         if preview is None:
             raise AppError("NOTES_PREVIEW_NOT_FOUND", "找不到可保存的講義預覽。", 404)
+        if guard is not None:
+            guard(preview_id)
         if preview["import_id"] is not None:
             return preview["import_id"], str(preview["import_version"])
         source = (teacher_id, course_id, preview["spreadsheet_id"], preview["sheet_id"])
