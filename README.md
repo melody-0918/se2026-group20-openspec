@@ -43,7 +43,7 @@ python -m flask --app guided_notes:create_app auth create-teacher teacher1
 python -m flask --app guided_notes:create_app run
 ```
 
-建立帳號時，命令會提示輸入兩次密碼，輸入不會顯示在畫面上。密碼不能放在命令參數中；兩次輸入不一致時不會建立帳號，請重新執行命令。成功啟動後，在瀏覽器開啟 `http://127.0.0.1:5000/`，選擇「教師登入」。
+`create-teacher` 建立的是帳號密碼登入用的教師帳號，需先開啟帳密登入（在同一 cmd 視窗執行 `set "GUIDED_NOTES_PASSWORD_LOGIN=1"` 後再啟動）才能用此帳號登入；只用 Google 登入時可略過這一步。建立帳號時，命令會提示輸入兩次密碼，輸入不會顯示在畫面上。密碼不能放在命令參數中；兩次輸入不一致時不會建立帳號，請重新執行命令。成功啟動後，在瀏覽器開啟 `http://127.0.0.1:5000/`，選擇「教師登入」。
 
 執行測試（同一 cmd 視窗、已啟用 `.venv`）：
 
@@ -86,7 +86,7 @@ print([(question["display_number"], len(question["items"])) for question in ques
 
 ## 教師 Google 登入
 
-教師可在登入頁按「使用 Google 登入」，以 Google 帳號登入；帳號密碼登入仍保留，作為示範模式與備援。學生不需要 Google 帳號。
+教師可在登入頁按「使用 Google 登入」，以 Google 帳號登入。帳號密碼登入預設關閉，登入頁只顯示 Google 登入，與 SpecKit 組一致；本機測試或沒有 Google 設定時，可在啟動前設定 `set "GUIDED_NOTES_PASSWORD_LOGIN=1"` 開啟帳號密碼登入（只有值為 `1` 才開啟）。學生不需要 Google 帳號。
 
 1. 在 Google Cloud Console 建立 OAuth 用戶端，類型選「Web application」，範圍只需 `openid`、`email`、`profile`。
 2. 「已授權的重新導向 URI」加入以下兩個網址：
