@@ -81,7 +81,7 @@ def unavailable_reason(host: str) -> str | None:
     """Return why Google sign-in cannot be used, or None. Never opens the client file."""
     raw_path = os.environ.get(CLIENT_SECRETS_ENV, "").strip()
     if not raw_path:
-        return f"尚未設定環境變數 {CLIENT_SECRETS_ENV}，請改用帳號密碼登入。"
+        return f"尚未設定環境變數 {CLIENT_SECRETS_ENV}，目前無法使用 Google 登入。"
     path = Path(raw_path).expanduser()
     if not path.is_file():
         return f"{CLIENT_SECRETS_ENV} 指向的檔案不存在。"

@@ -22,6 +22,7 @@ def load_config(environ: dict[str, str] | None = None) -> dict[str, object]:
         "SECRET_KEY": values["GUIDED_NOTES_SECRET_KEY"],
         "DATABASE": values["GUIDED_NOTES_DATABASE"],
         "DEMO_CATALOG": demo_value == "1",
+        "PASSWORD_LOGIN_ENABLED": values.get("GUIDED_NOTES_PASSWORD_LOGIN") == "1",
         "SESSION_COOKIE_HTTPONLY": True,
         "SESSION_COOKIE_SAMESITE": "Lax",
     }

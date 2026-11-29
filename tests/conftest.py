@@ -12,6 +12,7 @@ def app(tmp_path, monkeypatch):
     monkeypatch.delenv("NOTES_GOOGLE_CLIENT_SECRETS", raising=False)
     monkeypatch.delenv("NOTES_GOOGLE_TOKEN", raising=False)
     monkeypatch.delenv("GUIDED_NOTES_DEMO_CATALOG", raising=False)
+    monkeypatch.setenv("GUIDED_NOTES_PASSWORD_LOGIN", "1")
     application = create_app({"TESTING": True})
     with application.app_context():
         init_db()
