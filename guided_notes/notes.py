@@ -19,7 +19,7 @@ from .notes_store import (
     layout_questions, require_selectable_import, save_import, source_generation, source_needs_new_import,
     teacher_versions, version_catalog,
 )
-from .notes_writeback import EndedSnapshot, process_writeback
+from .notes_writeback import NOT_ENDED_MESSAGE, NOT_SETTLED_MESSAGE, EndedSnapshot, process_writeback
 from .pages import teacher_required
 
 
@@ -593,8 +593,14 @@ def _writeback(course_id: str, *, confirm: bool):
     if activity is None:
         raise _activity_not_found()
     if activity["status"] != "ended":
-        raise AppError("RESULT_NOT_READY", "活動尚未結束並完成結算。", 409)
-    snapshot = get_snapshot(teacher_id, activity_id)
+        raise AppError("RESULT_NOT_READY", NOT_ENDED_MESSAGE, 409)
+    try:
+        snapshot = get_snapshot(teacher_id, activity_id)
+    except AppError as error:
+        if error.code != "RESULT_NOT_READY":
+            raise
+        # The activity is ended here, so the provider can only mean the settlement is unavailable.
+        raise AppError("RESULT_NOT_READY", NOT_SETTLED_MESSAGE, 409) from None
     if snapshot is not None and not isinstance(snapshot, EndedSnapshot):
         raise AppError("RESULT_CATALOG_MISMATCH", "結算快照格式不符。", 409)
     if snapshot is None or snapshot.teacher_id != teacher_id or snapshot.activity_id != activity_id:
