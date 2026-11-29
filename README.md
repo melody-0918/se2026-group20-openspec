@@ -4,7 +4,6 @@
 
 - 同大組 SpecKit 小組：[Afra0704/se2026-group20-speckit](https://github.com/Afra0704/se2026-group20-speckit)
 - 共同需求與決策紀錄：[shared-requirements.md](https://github.com/Afra0704/se2026-group20-speckit/blob/master/docs/shared-requirements.md)
-- Demo 影片：（上傳 YouTube 後補上連結）
 
 ## 功能總覽
 
