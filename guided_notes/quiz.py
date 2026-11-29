@@ -8,7 +8,7 @@ from io import BytesIO
 
 from flask import Blueprint, current_app, jsonify, request, send_file, session
 
-from . import activities
+from . import activities, discussion_store
 from .db import get_db
 from .errors import AppError
 from .notes import get_catalog, get_course_catalog
@@ -217,9 +217,14 @@ def student_quiz_state():
     proof, activity = _student_activity(request.cookies.get(activities.PROOF_COOKIE))
     if proof["classroom_status"] == "closed":
         return jsonify({"classroom_ended": True})
+    # SpecKit 016: read the wall first; named results are only built while no wall is open.
+    discussion_version, wall = discussion_store.effective_wall(get_db(), proof["classroom_id"])
+    paused = wall is not None
     state = {"classroom_id": proof["classroom_id"], "classroom_ended": False, "activity_id": activity["id"] if activity else None,
-             "phase": activity["status"] if activity else None, "submissions": []}
-    if activity is not None:
+             "phase": activity["status"] if activity else None, "submissions": [],
+             "discussion": {"version": discussion_version, "open": paused, "content": wall},
+             "results_paused": paused}
+    if activity is not None and not (paused and activity["status"] == "ended"):
         for q in _results_for_activity(activity):
             mine = next((team for team in q["teams"] if team["team_id"] == proof["team_id"]), None)
             if activity["status"] == "ended":
@@ -252,6 +257,11 @@ def student_history(token: str | None) -> dict:
     proof = activities._proof(connection, token)
     if proof["classroom_status"] == "closed":
         return {"classroom_ended": True}
+    # SpecKit 016: while the discussion wall is open, history returns no results.
+    _version, wall = discussion_store.effective_wall(connection, proof["classroom_id"])
+    if wall is not None:
+        return {"classroom_id": proof["classroom_id"], "classroom_ended": False,
+                "results_paused": True, "activities": []}
     selected = activities._selected_activity(connection, proof["classroom_id"])
     rows = connection.execute(
         "SELECT id FROM activities WHERE classroom_id=? AND status='ended' ORDER BY ended_seq, rowid",
@@ -264,7 +274,8 @@ def student_history(token: str | None) -> dict:
         activity = _activity(connection, row["id"])
         history.append({"activity_id": activity["id"], "name": activity["title"],
                         "questions": _student_result_rows(activity, proof["team_id"])})
-    return {"classroom_id": proof["classroom_id"], "classroom_ended": False, "activities": history}
+    return {"classroom_id": proof["classroom_id"], "classroom_ended": False,
+            "results_paused": False, "activities": history}
 
 
 @bp.get("/api/student/history")

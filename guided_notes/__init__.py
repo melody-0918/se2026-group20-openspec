@@ -6,6 +6,7 @@ from werkzeug.exceptions import HTTPException
 from .activities import bp as activities_bp, notes_course_access
 from .auth import bp as auth_bp
 from .config import load_config
+from .discussion import bp as discussion_bp
 from .db import init_app as init_db_app
 from .errors import AppError
 from .notes import bp as notes_bp
@@ -30,6 +31,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     app.register_blueprint(notes_bp, url_prefix="/notes")
     app.register_blueprint(activities_bp, url_prefix="/activities")
     app.register_blueprint(quiz_bp, url_prefix="/quiz")
+    app.register_blueprint(discussion_bp, url_prefix="/discussion")
 
     @app.errorhandler(AppError)
     def handle_app_error(error: AppError):

@@ -12,6 +12,7 @@ from contextlib import contextmanager
 
 from flask import Blueprint, abort, current_app, jsonify, make_response, redirect, render_template, request, session, url_for
 
+from . import discussion_store
 from .db import get_db
 from .errors import AppError
 from .notes import get_catalog, get_course_catalog, list_available_catalogs, list_course_catalogs as list_notes_course_catalogs
@@ -418,6 +419,8 @@ def create_activity(teacher_id: int, classroom_id: str, import_id: str, import_v
             [(activity_id, q["question_id"], q["display_number"], index)
              for index, q in enumerate(catalog["questions"], 1)],
         )
+        # SpecKit 016: a new activity closes the discussion wall in the same transaction.
+        discussion_store.close_in_transaction(connection, classroom_id)
         connection.execute("UPDATE classrooms SET state_version = state_version + 1 WHERE id = ?", (classroom_id,))
     return activity_id
 
@@ -440,6 +443,7 @@ def _transition_activity(teacher_id: int, classroom_id: str, activity_id: str, t
             if connection.execute("SELECT 1 FROM activities WHERE classroom_id = ? AND status = 'active'", (classroom_id,)).fetchone():
                 raise AppError("ACTIVITY_ALREADY_ACTIVE", "此課堂已有搶答中的活動。", 409)
             connection.execute("UPDATE activities SET status='active', started_at=CURRENT_TIMESTAMP WHERE id=?", (activity_id,))
+            discussion_store.close_in_transaction(connection, classroom_id)
             connection.execute("UPDATE classrooms SET state_version = state_version + 1 WHERE id = ?", (classroom_id,))
         else:
             if activity["status"] not in UNFINISHED_ACTIVITY_STATUSES:
@@ -470,6 +474,7 @@ def close_classroom(teacher_id: int, classroom_id: str) -> None:
         if classroom["status"] == "closed":
             return
         connection.execute("UPDATE classrooms SET status='closed', closed_at=CURRENT_TIMESTAMP, state_version=state_version+1 WHERE id=?", (classroom_id,))
+        discussion_store.close_in_transaction(connection, classroom_id)
         end_sequence = connection.execute(
             "SELECT state_version FROM classrooms WHERE id = ?", (classroom_id,)
         ).fetchone()[0]
