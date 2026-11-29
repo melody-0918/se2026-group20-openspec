@@ -790,6 +790,7 @@ def test_google_teacher_notes_import_reports_missing_sheets_authorization(app, c
         base_url=base(),
     )
     body = response.data.decode()
-    assert response.status_code == 500, body
-    assert "GOOGLE_CREDENTIALS_REQUIRED" in body and "NOTES_GOOGLE_CLIENT_SECRETS" in body
+    assert response.status_code == 401, body
+    assert "SHEETS_AUTH_REQUIRED" in body and "連接 Google Sheets" in body
+    assert "NOTES_GOOGLE_CLIENT_SECRETS" not in body
     assert FAKE_SECRET not in body and "fake-access" not in body

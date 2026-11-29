@@ -6,6 +6,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import google_login
 from .db import get_db
+from .notes_import_flow import revoke_browser_session
 
 
 bp = Blueprint("auth", __name__)
@@ -49,6 +50,7 @@ def login_post():
     if teacher is None or not check_password_hash(teacher["password_hash"], password):
         return render_login(GENERIC_LOGIN_ERROR, "LOGIN_FAILED", 401)
 
+    revoke_browser_session()
     session.clear()
     session["teacher_id"] = teacher["id"]
     return redirect(url_for("pages.teacher_home"))
@@ -73,6 +75,7 @@ def google_callback():
         )
     except google_login.GoogleLoginError as error:
         return render_login(error.message, error.code, error.status_code)
+    revoke_browser_session()
     session.clear()
     session["teacher_id"] = teacher_id
     return redirect(url_for("pages.teacher_home"))
@@ -80,6 +83,7 @@ def google_callback():
 
 @bp.post("/logout")
 def logout():
+    revoke_browser_session()
     session.clear()
     return redirect(url_for("pages.index"))
 

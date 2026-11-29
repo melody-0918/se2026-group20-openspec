@@ -14,11 +14,13 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from httplib2 import HttpLib2Error
+from httplib2 import HttpLib2Error, Response
 from oauthlib.oauth2 import OAuth2Error
+import requests
 
 from .errors import AppError
 from .notes_format import SheetGrid
+from .notes_google_auth import required
 
 
 _SCOPES = ("https://www.googleapis.com/auth/spreadsheets",)
@@ -129,9 +131,38 @@ def source_from_link(link: str) -> tuple[str, int | None]:
     raise AppError("NOTES_SOURCE_INVALID", "請輸入有效的 Google Sheets 連結或試算表 ID。", 400)
 
 
+class _PersonalTransport:
+    """Adapt the Sheets SDK HTTP interface without replaying requests."""
+
+    def __init__(self, access_token):
+        self.access_token = access_token
+
+    def request(self, uri, method="GET", body=None, headers=None):
+        target = urlsplit(uri)
+        if (target.scheme, target.netloc) != ("https", "sheets.googleapis.com"):
+            raise requests.RequestException("Unexpected Sheets API origin")
+        response = requests.request(
+            method, uri, data=body, headers={**(headers or {}), "Authorization": f"Bearer {self.access_token}"},
+            timeout=(3, 15), allow_redirects=False,
+        )
+        result = Response({**response.headers, "status": str(response.status_code)})
+        result.reason = response.reason
+        return result, response.content
+
+
 class GoogleSheets:
-    def __init__(self) -> None:
-        self.api = build("sheets", "v4", credentials=_credentials(), cache_discovery=False).spreadsheets()
+    def __init__(self, *, access_token: str | None = None) -> None:
+        self.personal = access_token is not None
+        if self.personal:
+            http = _PersonalTransport(access_token)
+            self.api = build("sheets", "v4", http=http, cache_discovery=False).spreadsheets()
+        else:
+            self.api = build("sheets", "v4", credentials=_credentials(), cache_discovery=False).spreadsheets()
+
+    def _authorization_error(self):
+        if self.personal:
+            return required("sheets")
+        return _auth_required()
 
     def _execute(self, request, *, writing: bool = False) -> dict:
         try:
@@ -139,14 +170,14 @@ class GoogleSheets:
         except HttpError as error:
             status = error.resp.status
             if status == 401:
-                raise _auth_required() from None
+                raise self._authorization_error() from None
             if status in (403, 404):
                 raise AppError("SHEETS_ACCESS_DENIED", "請檢查試算表是否存在及 Google 帳號的讀寫權限。", 403) from None
             raise _request_failed(writing) from None
-        except (OSError, HttpLib2Error, TransportError):
+        except (OSError, HttpLib2Error, TransportError, requests.RequestException):
             raise _request_failed(writing) from None
         except GoogleAuthError:
-            raise _auth_required() from None
+            raise self._authorization_error() from None
 
     def tabs(self, spreadsheet_id: str) -> list[dict]:
         result = self._execute(self.api.get(spreadsheetId=spreadsheet_id, fields="sheets(properties(sheetId,title,sheetType))"))
