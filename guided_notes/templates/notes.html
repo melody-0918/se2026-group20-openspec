@@ -33,6 +33,7 @@
     </section>
   {% endif %}
 
+  <section class="card">
   <h2>匯入</h2>
   {% if error %}<p role="alert" data-error-code="{{ error.code }}">{{ error.message }}</p>{% endif %}
   {% if google_teacher %}
@@ -138,7 +139,9 @@
       <button name="operation" value="cancel">取消並返回課程講義</button>
     </form>
   {% endif %}
+  </section>
 
+  <section class="card">
   <h2>已保存版本</h2>
   {% if saved_version %}<p role="status">已保存版本 {{ saved_version.import_version }}。</p>{% endif %}
   <ul>
@@ -155,7 +158,9 @@
       <li>尚無已保存講義。</li>
     {% endfor %}
   </ul>
+  </section>
 
+  <section class="card">
   <h2>結算後回填</h2>
   <form method="post" action="{{ url_for('notes.writeback_preview', course_id=course_id) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -197,6 +202,7 @@
       </form>
     {% endif %}
   {% endif %}
+  </section>
 </main>
 </body>
 </html>

@@ -1,10 +1,40 @@
+/* refresh-layout-tidy: shared spacing scale and palette */
 :root {
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --color-text: #17212b;
+  --color-heading: #102a43;
+  --color-label: #243b53;
+  --color-muted: #486581;
+  --color-border: #d6dee8;
+  --color-border-strong: #b8c4d0;
+  --color-surface: #fff;
+  --color-surface-muted: #f8fafc;
+  --color-page: #f1f5f9;
+  --color-primary: #0759a5;
+  --color-primary-dark: #063f78;
+  --color-primary-soft: #e8f2fc;
+  --color-danger: #a61b1b;
+  --color-danger-text: #8b1717;
+  --color-danger-dark: #741313;
+  --color-danger-soft: #fff1f0;
+  --color-success: #167047;
+  --color-success-text: #124b33;
+  --color-success-soft: #edf8f1;
+  --radius-card: 10px;
+  --radius-control: 8px;
+  --control-height: 44px;
+
   color-scheme: light;
   font-family: "Microsoft JhengHei", "PingFang TC", system-ui, sans-serif;
   font-size: 18px;
   line-height: 1.65;
-  color: #17212b;
-  background: #f1f5f9;
+  color: var(--color-text);
+  background: var(--color-page);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
@@ -13,263 +43,486 @@
   box-sizing: border-box;
 }
 
+/* Elements hidden by the hidden attribute stay hidden even when card rules set display. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   min-width: 320px;
   margin: 0;
-  background: #f1f5f9;
+  background: var(--color-page);
 }
 
+/* Page sheet: single-block pages use main itself as the card. */
 main {
   width: min(960px, calc(100% - 32px));
-  margin: 40px auto;
-  padding: clamp(24px, 5vw, 48px);
-  background: #fff;
-  border: 1px solid #d6dee8;
-  border-radius: 16px;
-  box-shadow: 0 12px 32px rgb(15 23 42 / 7%);
+  margin: var(--space-6) auto;
+  padding: clamp(20px, 4vw, 40px);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
 }
+
+/* ---------- Typography and vertical rhythm ---------- */
 
 h1,
 h2,
-h3 {
-  color: #102a43;
+h3,
+h4 {
+  color: var(--color-heading);
   line-height: 1.3;
 }
 
 h1 {
-  margin: 0 0 1.25rem;
-  font-size: clamp(1.8rem, 4vw, 2.35rem);
+  margin: 0 0 var(--space-5);
+  font-size: clamp(1.7rem, 4vw, 2.2rem);
 }
 
 h2 {
-  margin: 2rem 0 0.8rem;
-  font-size: 1.45rem;
+  margin: var(--space-6) 0 var(--space-3);
+  font-size: 1.35rem;
 }
 
 h3 {
-  margin: 1.2rem 0 0.65rem;
-  font-size: 1.2rem;
+  margin: var(--space-5) 0 var(--space-2);
+  font-size: 1.15rem;
+}
+
+h4 {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: 1rem;
 }
 
 p {
-  margin: 0.75rem 0;
+  margin: var(--space-3) 0;
+}
+
+ul {
+  margin: var(--space-3) 0;
+  padding-left: 1.5rem;
+}
+
+li + li {
+  margin-top: var(--space-1);
 }
 
 a {
-  color: #0759a5;
+  color: var(--color-primary);
   font-weight: 600;
   text-underline-offset: 0.18em;
 }
 
 a:hover {
-  color: #063f78;
+  color: var(--color-primary-dark);
 }
 
 a:focus-visible,
 button:focus-visible,
 input:focus-visible,
-select:focus-visible {
+select:focus-visible,
+summary:focus-visible {
   outline: 3px solid #f0a202;
   outline-offset: 3px;
 }
 
+code {
+  padding: 0.1rem 0.35rem;
+  border-radius: 5px;
+  background: #e8eff6;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Cards ---------- */
+
+.card,
+main > section {
+  margin: var(--space-5) 0;
+  padding: var(--space-5);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+
+.card > :first-child,
+main > section > :first-child {
+  margin-top: 0;
+}
+
+.card > :last-child,
+main > section > :last-child {
+  margin-bottom: 0;
+}
+
+/* Lists of items (courses, classrooms, teams, activities, saved notes) */
+main > ul,
+.card > ul,
+main > section > ul,
+#presence-list {
+  padding-left: 0;
+  list-style: none;
+}
+
+main > ul > li,
+.card > ul > li,
+main > section > ul > li,
+#presence-list > li {
+  margin: var(--space-2) 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-muted);
+}
+
+.card > ul > li > ul {
+  margin: var(--space-2) 0;
+}
+
+/* Sub-section inside a card (e.g. 各組在線人數 inside 已加入組別): no own frame,
+   separated from the content above by the same gap used between cards. */
+.card > section {
+  margin: var(--space-5) 0 0;
+}
+
+.card > section > :first-child {
+  margin-top: 0;
+}
+
+.card > section > :last-child {
+  margin-bottom: 0;
+}
+
+/* #presence-stale is hidden most of the time, so the list must not leave a bottom gap. */
+#presence-list {
+  margin-bottom: 0;
+}
+
+#presence-stale {
+  margin-top: var(--space-3);
+}
+
+/* ---------- Forms ---------- */
+
 form {
-  margin: 1.25rem 0;
+  margin: var(--space-3) 0;
 }
 
 label {
   display: block;
-  margin: 0.9rem 0;
-  color: #243b53;
+  margin: var(--space-3) 0;
+  color: var(--color-label);
   font-weight: 600;
 }
 
-input:not([type="hidden"]),
+input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]),
 select {
   display: block;
   width: min(100%, 560px);
-  min-height: 52px;
-  margin-top: 0.35rem;
-  padding: 0.65rem 0.85rem;
+  min-height: var(--control-height);
+  margin-top: var(--space-1);
+  padding: 0.45rem 0.75rem;
   border: 1px solid #8798aa;
-  border-radius: 9px;
-  background: #fff;
-  color: #17212b;
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text);
   font: inherit;
+  font-weight: 400;
 }
+
+input:disabled,
+select:disabled {
+  background: #eef2f6;
+  color: #5b6b7b;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  flex: none;
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0;
+  accent-color: var(--color-primary);
+}
+
+fieldset {
+  min-width: 0;
+  margin: var(--space-3) 0;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border: 1px solid #c6d2de;
+  border-radius: var(--radius-control);
+}
+
+legend {
+  padding: 0 var(--space-1);
+  color: var(--color-label);
+  font-weight: 600;
+}
+
+fieldset > label:first-of-type {
+  margin-top: var(--space-1);
+}
+
+details > summary {
+  cursor: pointer;
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+/* ---------- Buttons: primary (default) ---------- */
 
 button,
 .button-link {
-  min-height: 52px;
-  margin: 0.35rem 0.5rem 0.35rem 0;
-  padding: 0.65rem 1.15rem;
-  border: 1px solid #0759a5;
-  border-radius: 9px;
-  background: #0759a5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--control-height);
+  max-width: 100%;
+  margin: var(--space-1) var(--space-2) var(--space-1) 0;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--color-primary);
+  border-radius: var(--radius-control);
+  background: var(--color-primary);
   color: #fff;
   font: inherit;
-  font-weight: 700;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  text-decoration: none;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
 button:hover:not(:disabled),
 .button-link:hover {
-  border-color: #063f78;
-  background: #063f78;
-}
-
-.button-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  max-width: 100%;
-  text-align: center;
-  text-decoration: none;
-  vertical-align: middle;
-  overflow-wrap: anywhere;
-}
-
-.button-link:hover {
+  border-color: var(--color-primary-dark);
+  background: var(--color-primary-dark);
   color: #fff;
 }
 
-.button-link--secondary {
-  background: #fff;
-  color: #0759a5;
+/* ---------- Buttons: secondary ---------- */
+
+.button-link--secondary,
+.button--secondary,
+form[action$="/logout"] button,
+.writeback-preview-form button,
+#discussion-preview-button,
+#discussion-close,
+button[name="operation"],
+#notes-picker-form + form button {
+  border-color: var(--color-primary);
+  background: var(--color-surface);
+  color: var(--color-primary);
 }
 
-.button-link--secondary:hover {
-  background: #e8f2fc;
-  color: #063f78;
+.button-link--secondary:hover,
+.button--secondary:hover:not(:disabled),
+form[action$="/logout"] button:hover:not(:disabled),
+.writeback-preview-form button:hover:not(:disabled),
+#discussion-preview-button:hover:not(:disabled),
+#discussion-close:hover:not(:disabled),
+button[name="operation"]:hover:not(:disabled),
+#notes-picker-form + form button:hover:not(:disabled) {
+  border-color: var(--color-primary-dark);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-dark);
 }
 
+/* ---------- Buttons: danger (red outline, original text kept) ---------- */
+
+form[action$="/close"] button,
+#notes-delete-confirm button,
+a.button-link[href$="/delete"] {
+  border-color: var(--color-danger);
+  background: var(--color-surface);
+  color: var(--color-danger-text);
+}
+
+form[action$="/close"] button:hover:not(:disabled),
+#notes-delete-confirm button:hover:not(:disabled),
+a.button-link[href$="/delete"]:hover {
+  border-color: var(--color-danger-dark);
+  background: var(--color-danger-soft);
+  color: var(--color-danger-dark);
+}
+
+/* ---------- Buttons: disabled (all levels) ---------- */
+
+button:disabled,
+button:disabled:hover {
+  border-color: var(--color-border-strong) !important;
+  background: #e5eaf0 !important;
+  color: #4b5b6b !important;
+  cursor: not-allowed;
+}
+
+/* ---------- Button rows ---------- */
+
+.button-row,
 .button-link-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem 0.85rem;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-3) 0;
 }
 
+.button-row > form,
+.button-link-group > form {
+  margin: 0;
+}
+
+.button-row button,
+.button-row .button-link,
+.button-link-group button,
 .button-link-group .button-link {
   margin: 0;
 }
 
-button:disabled {
-  border-color: #66788a;
-  background: #66788a;
-  color: #fff;
-  cursor: not-allowed;
-}
-
-ul {
-  margin: 0.8rem 0 1.4rem;
-  padding-left: 1.5rem;
-}
-
-main > ul > li {
-  margin: 0.65rem 0;
-  padding: 0.75rem 0.9rem;
-  border: 1px solid #d6dee8;
-  border-radius: 10px;
-  background: #f8fafc;
-}
-
-main > ul {
-  padding-left: 0;
-  list-style: none;
-}
-
-form[action$="/close"] button,
-#notes-delete-confirm button {
-  border-color: #a61b1b;
-  background: #fff;
-  color: #8b1717;
-}
-
-form[action$="/close"] button:hover:not(:disabled),
-#notes-delete-confirm button:hover:not(:disabled) {
-  border-color: #741313;
-  background: #fff1f0;
-  color: #741313;
-}
+/* ---------- Tables ---------- */
 
 table {
   width: 100%;
-  margin: 1rem 0;
+  margin: var(--space-3) 0;
   border-collapse: collapse;
-  background: #fff;
+  background: var(--color-surface);
 }
 
 caption {
-  margin-bottom: 0.65rem;
-  color: #102a43;
+  margin-bottom: var(--space-2);
+  color: var(--color-heading);
   font-weight: 700;
   text-align: left;
 }
 
 th,
 td {
-  padding: 0.75rem;
-  border: 1px solid #b8c4d0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border-strong);
   text-align: left;
   vertical-align: top;
 }
 
 th {
   background: #e8eff6;
-  color: #102a43;
+  color: var(--color-heading);
+  font-weight: 600;
 }
 
-code {
-  padding: 0.15rem 0.4rem;
-  border-radius: 5px;
-  background: #e8eff6;
-  color: #17212b;
-  overflow-wrap: anywhere;
-}
+/* ---------- Alerts and status text ---------- */
 
 [role="alert"] {
-  padding: 1rem 1.1rem;
-  border: 2px solid #a61b1b;
-  border-left-width: 7px;
-  border-radius: 9px;
-  background: #fff1f0;
-  color: #741313;
-  font-weight: 700;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-danger);
+  border-left-width: 5px;
+  border-radius: var(--radius-control);
+  background: var(--color-danger-soft);
+  color: var(--color-danger-dark);
+  font-weight: 600;
 }
 
 [role="status"] {
-  padding: 0.75rem 1rem;
-  border-left: 5px solid #167047;
-  background: #edf8f1;
-  color: #124b33;
+  padding: var(--space-2) var(--space-4);
+  border-left: 4px solid var(--color-success);
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+  background: var(--color-success-soft);
+  color: var(--color-success-text);
+}
+
+[role="status"]:empty {
+  display: none;
 }
 
 #classroom-status,
 #activity-phase {
   display: inline-block;
-  padding: 0.2rem 0.7rem;
-  border: 2px solid #0759a5;
+  padding: 0.1rem 0.6rem;
+  border: 1px solid var(--color-primary);
   border-radius: 999px;
-  background: #e8f2fc;
+  background: var(--color-primary-soft);
   color: #073d70;
-  font-weight: 800;
+  font-weight: 700;
 }
+
+.winner-label {
+  display: inline-block;
+  margin: 0 0.2em;
+  padding: 0 0.4em;
+  border: 1px solid #8b3a00;
+  border-radius: 999px;
+  background: #fff2cf;
+  color: #762100;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+/* ---------- Teacher classroom: activity results ---------- */
+
+section[aria-label="活動結果"] small {
+  display: block;
+  margin: var(--space-2) 0;
+  color: var(--color-muted);
+}
+
+.quiz-results {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+}
+
+.quiz-results:empty {
+  margin: 0;
+}
+
+.quiz-results > div {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid #9bafc2;
+  border-left: 4px solid var(--color-primary);
+  border-radius: var(--radius-control);
+  background: #f3f8fc;
+  color: var(--color-text);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Teacher classroom: discussion picker ---------- */
+
+#discussion > p > label {
+  margin: var(--space-2) 0;
+}
+
+.discussion-candidate {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+  font-weight: 500;
+}
+
+#discussion-candidates > br {
+  display: none;
+}
+
+/* ---------- Student activity ---------- */
 
 #activity-content {
   display: grid;
-  gap: 1rem;
-  margin-top: 1.2rem;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+#activity-content:empty {
+  margin-top: 0;
 }
 
 #activity-content form {
   margin: 0;
-  padding: 1.35rem;
+  padding: var(--space-4) var(--space-5);
   border: 1px solid #c6d2de;
-  border-top: 5px solid #0759a5;
-  border-radius: 12px;
-  background: #f8fafc;
-  box-shadow: 0 4px 12px rgb(15 23 42 / 5%);
+  border-top: 3px solid var(--color-primary);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-muted);
 }
 
 #activity-content form h3 {
@@ -278,8 +531,8 @@ code {
 
 #activity-content .question-status,
 #activity-content .submission-message {
-  padding: 0.65rem 0.8rem;
-  border-radius: 8px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
   background: #e8eff6;
 }
 
@@ -289,80 +542,105 @@ code {
 }
 
 #activity-content .submission-message:not(:empty) {
-  border-left: 5px solid #167047;
-  background: #edf8f1;
-  color: #124b33;
-  font-weight: 700;
+  border-left: 4px solid var(--color-success);
+  background: var(--color-success-soft);
+  color: var(--color-success-text);
+  font-weight: 600;
 }
 
 #activity-content .submission-message.is-error {
-  border-left-color: #a61b1b;
-  background: #fff1f0;
-  color: #741313;
+  border-left-color: var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-danger-dark);
 }
 
-.quiz-results {
-  display: grid;
-  gap: 0.6rem;
-  margin: 0.85rem 0;
-}
-
-.quiz-results > div {
-  padding: 0.8rem 1rem;
-  border: 1px solid #9bafc2;
-  border-left: 6px solid #0759a5;
-  border-radius: 9px;
-  background: #f3f8fc;
-  color: #17212b;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.winner-label {
-  display: inline-block;
-  margin: 0 0.2em;
-  padding: 0.05em 0.45em;
-  border: 2px solid #8b3a00;
-  border-radius: 999px;
-  background: #fff2cf;
-  color: #762100;
-  font-weight: 900;
-  white-space: nowrap;
-}
-
-@media (max-width: 640px) {
-  main {
-    width: min(100% - 20px, 960px);
-    margin: 10px auto;
-    padding: 22px 18px;
-    border-radius: 12px;
-  }
-
-  table {
-    display: block;
-    overflow-x: auto;
-    white-space: nowrap;
-  }
+#history-list > article + article {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
 }
 
 /* SpecKit 016: anonymous discussion wall cards */
 .discussion-cards {
   display: grid;
-  gap: 0.75rem;
+  gap: var(--space-3);
 }
 
 .discussion-card {
-  padding: 0.75rem 1rem;
-  border: 1px solid #d6dee8;
-  border-radius: 12px;
-  background: #f8fafc;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-muted);
 }
 
 .discussion-card h4 {
-  margin: 0 0 0.4rem;
+  margin: 0 0 var(--space-2);
 }
 
 .discussion-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* ---------- Narrow screens ---------- */
+
+@media (max-width: 640px) {
+  main {
+    width: min(100% - 20px, 960px);
+    margin: 10px auto;
+    padding: 20px 14px;
+    border-radius: 10px;
+  }
+
+  .card,
+  main > section {
+    padding: var(--space-4);
+  }
+
+  main > ul > li,
+  .card > ul > li,
+  main > section > ul > li,
+  #presence-list > li {
+    padding: var(--space-2) var(--space-3);
+  }
+
+  input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]),
+  select {
+    width: 100%;
+  }
+
+  #activity-content form {
+    padding: var(--space-4);
+  }
+  table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+}
+
+/* ---------- Black-and-white printing ---------- */
+
+@media print {
+  :root,
+  body,
+  main {
+    background: #fff;
+  }
+
+  main {
+    width: auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .card,
+  main > section,
+  #activity-content form,
+  .quiz-results > div {
+    border-color: #555;
+    break-inside: avoid;
+  }
 }
