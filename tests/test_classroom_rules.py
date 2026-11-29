@@ -394,8 +394,9 @@ def test_preparing_end_yields_no_winner_results_csv_and_skipped_writeback(app, c
     preview = _post(client, "writeback/preview", activity_id=activity)
     review = preview.json["writeback_review"]
     assert preview.status_code == 200 and review["skipped_count"] == len(snapshot.questions)
+    assert review["writable"] is False
     confirm = _post(client, "writeback/confirm", activity_id=activity, preview_id=review["preview_id"])
-    assert confirm.json["writeback_review"]["status"] == "verified"
+    assert (confirm.status_code, confirm.json["error"]["code"]) == (409, "WRITEBACK_NOTHING_TO_WRITE")
     assert sheets.writes == writes_before
 
 

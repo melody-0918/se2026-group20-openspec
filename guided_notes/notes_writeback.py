@@ -11,6 +11,11 @@ from .notes_store import find_version, load_writeback, mark_writeback_attempted,
 
 _lock = Lock()
 
+# Issue #19 C1-C: one code, two causes the teacher must tell apart.
+NOT_ENDED_MESSAGE = "活動尚未結束，請先結束活動再回填。"
+NOT_SETTLED_MESSAGE = "活動已結束，但結算結果尚未完成，請稍後再試。"
+NOTHING_TO_WRITE_MESSAGE = "所有題目都沒有勝組，沒有可回填的內容。"
+
 
 @dataclass(frozen=True)
 class Answer:
@@ -45,6 +50,14 @@ def _result_mismatch() -> AppError:
 
 
 def _result_targets(layout: list[dict], snapshot: EndedSnapshot) -> tuple[list[dict], int]:
+    # Issue #19 C1-B: anything that is not a settled result DTO is a mismatch, never a guess.
+    if not all(
+        isinstance(result, QuestionResult) and isinstance(result.answers, (tuple, list))
+        for result in snapshot.questions
+    ) or not all(
+        isinstance(answer, Answer) for result in snapshot.questions for answer in result.answers
+    ):
+        raise _result_mismatch()
     results = {result.question_id: result for result in snapshot.questions}
     if len(results) != len(snapshot.questions) or set(results) != {q["question_id"] for q in layout}:
         raise _result_mismatch()
@@ -137,6 +150,7 @@ def _review(plan: dict, preview_id: str, status: str, results: dict | None = Non
         "preview_id": preview_id,
         "title": plan["title"],
         "skipped_count": plan["skipped_count"],
+        "writable": bool(plan["entries"]),
         "issue": {"code": issue.code, "message": issue.message} if issue else None,
         "targets": [
             {
@@ -151,13 +165,18 @@ def _review(plan: dict, preview_id: str, status: str, results: dict | None = Non
 
 def process_writeback(sheets_factory, snapshot: EndedSnapshot, course_id: str, preview_id: str | None = None) -> dict:
     """Preview or confirm using the exact version and result frozen for this activity."""
-    if not snapshot.closed or not snapshot.settled:
-        raise AppError("RESULT_NOT_READY", "活動尚未結束並完成結算。", 409)
+    if not snapshot.closed:
+        raise AppError("RESULT_NOT_READY", NOT_ENDED_MESSAGE, 409)
+    if not snapshot.settled:
+        raise AppError("RESULT_NOT_READY", NOT_SETTLED_MESSAGE, 409)
     source = find_version(snapshot.teacher_id, snapshot.import_id, snapshot.import_version)
     if source is None or source["course_id"] != course_id:
         raise _result_mismatch()
     saved_layout = json.loads(source["layout"])
     targets, skipped = _result_targets(saved_layout, snapshot)
+    if preview_id is not None and not targets:
+        # Issue #19 C1-C: refuse before Sheets is contacted or an attempt is recorded.
+        raise AppError("WRITEBACK_NOTHING_TO_WRITE", NOTHING_TO_WRITE_MESSAGE, 409)
     binding = {
         "import_id": snapshot.import_id, "import_version": snapshot.import_version,
         "targets": targets, "skipped_count": skipped,
