@@ -146,6 +146,7 @@
     } %}
     {% set statuses = {'pending': '等待確認', 'verified': '已回讀確認', 'unverified': '未驗證', 'conflict': '衝突'} %}
     <p role="status">{{ messages[writeback_review.status] }} 略過 {{ writeback_review.skipped_count }} 題無勝組題目。</p>
+    {% if not writeback_review.writable %}<p role="status" data-writeback-empty>所有題目都沒有勝組，沒有可回填的內容。</p>{% endif %}
     {% if writeback_review.issue %}<p>{{ writeback_review.issue.message }}</p>{% endif %}
     {% if writeback_review.targets %}
       <table>
@@ -166,7 +167,7 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="activity_id" value="{{ activity_id }}">
         <input type="hidden" name="preview_id" value="{{ writeback_review.preview_id }}">
-        <button>{{ '重新檢查並續填' if writeback_review.status in ('unverified', 'conflict') else '確認回填' }}</button>
+        <button{% if not writeback_review.writable %} disabled{% endif %}>{{ '重新檢查並續填' if writeback_review.status in ('unverified', 'conflict') else '確認回填' }}</button>
       </form>
     {% endif %}
   {% endif %}

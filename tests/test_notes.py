@@ -394,14 +394,26 @@ def test_writeback_leaves_no_winner_cells_untouched(app, client, notes_case, all
         200, "preview", 2 if all_questions_skipped else 1,
     )
     assert [target["item_id"] for target in review["targets"]] == expected_ids
+    assert review["writable"] is not all_questions_skipped
     assert not sheets.writes
 
+    reads_before = list(sheets.reads)
     confirmed = _post(client, "writeback/confirm", activity_id=snapshot.activity_id, preview_id=review["preview_id"])
-    assert confirmed.json["writeback_review"]["status"] == "verified"
     assert sheets.grid.text(1, 3) == "單題原有答案"
     if all_questions_skipped:
-        assert not sheets.writes and sheets.grid.text(2, 4) == "小題原有答案"
+        # Issue #19 C1-C: the server refuses on its own, before Sheets or the attempt marker is touched.
+        assert (confirmed.status_code, confirmed.json["error"]) == (409, {
+            "code": "WRITEBACK_NOTHING_TO_WRITE", "message": "所有題目都沒有勝組，沒有可回填的內容。",
+        })
+        assert sheets.reads == reads_before and not sheets.writes and sheets.grid.text(2, 4) == "小題原有答案"
+        with app.app_context():
+            attempted = get_db().execute(
+                "SELECT attempted FROM notes_writeback_plans WHERE teacher_id = ? AND activity_id = ?",
+                (teacher_id, snapshot.activity_id),
+            ).fetchone()[0]
+        assert not attempted
     else:
+        assert confirmed.json["writeback_review"]["status"] == "verified"
         assert sheets.writes == [[(2, 4, "(2)"), (3, 4, "=literal")]]
 
 
@@ -773,3 +785,92 @@ def test_expired_oauth_in_http_never_opens_sign_in(app, client, notes_case, tmp_
     assert (response.status_code, response.json["error"]["code"]) == (401, "SHEETS_AUTH_REQUIRED")
     assert "private" not in response.json["error"]["message"]
     open_browser.assert_not_called()
+
+
+# clarify-writeback-preview-states: SpecKit Issue #19 C1-B / C1-C
+
+NOT_ENDED = "活動尚未結束，請先結束活動再回填。"
+NOT_SETTLED = "活動已結束，但結算結果尚未完成，請稍後再試。"
+
+
+@pytest.mark.parametrize(("state", "message"), [
+    ("preparing", NOT_ENDED), ("active", NOT_ENDED), ("not_closed", NOT_ENDED),
+    ("not_settled", NOT_SETTLED), ("provider_not_ready", NOT_SETTLED),
+])
+def test_writeback_not_ready_messages_tell_causes_apart(app, client, notes_case, state, message):
+    teacher_id, _, sheets = notes_case
+    version = _save(client)
+    snapshot = _snapshot(app, teacher_id, version, ended=state != "active")
+    activity_id = snapshot.activity_id
+    if state == "preparing":
+        with app.app_context():
+            classroom_id = create_classroom(teacher_id, "course", "準備中課堂")
+            activity_id = create_activity(teacher_id, classroom_id, **version)
+    provider = Mock(return_value={
+        "not_closed": replace(snapshot, closed=False, settled=False),
+        "not_settled": replace(snapshot, settled=False),
+    }.get(state, snapshot))
+    if state == "provider_not_ready":
+        provider.side_effect = AppError("RESULT_NOT_READY", "結算未完成。", 409)
+    app.config["NOTES_ENDED_SNAPSHOT"] = provider
+    reads_before = list(sheets.reads)
+    for action, fields in (("preview", {}), ("confirm", {"preview_id": "any-preview"})):
+        response = _post(client, f"writeback/{action}", activity_id=activity_id, **fields)
+        assert (response.status_code, response.json["error"]) == (409, {"code": "RESULT_NOT_READY", "message": message})
+    assert sheets.reads == reads_before and not sheets.writes
+    if state in {"preparing", "active"}:
+        provider.assert_not_called()
+
+
+def test_writeback_provider_none_stays_activity_not_found(app, client, notes_case):
+    teacher_id, _, sheets = notes_case
+    snapshot = _snapshot(app, teacher_id, _save(client))
+    app.config["NOTES_ENDED_SNAPSHOT"] = Mock(return_value=None)
+    reads_before = list(sheets.reads)
+    response = _post(client, "writeback/preview", activity_id=snapshot.activity_id)
+    assert (response.status_code, response.json["error"]["code"]) == (404, "ACTIVITY_NOT_FOUND")
+    assert sheets.reads == reads_before and not sheets.writes
+
+
+@pytest.mark.parametrize("defect", [
+    "no_winner_with_answers", "blank_winner", "non_string_winner", "missing_answers",
+    "non_dto_question", "non_dto_answer", "answers_not_sequence",
+])
+def test_writeback_rejects_missing_or_mismatched_winner_without_guessing(app, client, notes_case, defect):
+    teacher_id, _, sheets = notes_case
+    snapshot = _snapshot(app, teacher_id, _save(client))
+    first, group = snapshot.questions
+    broken = {
+        "no_winner_with_answers": (replace(first, answers=(Answer("q-1-item-1", "猜測"),)), group),
+        "blank_winner": (first, replace(group, winner_id="   ")),
+        "non_string_winner": (first, replace(group, winner_id=5)),
+        "missing_answers": (first, replace(group, answers=())),
+        "non_dto_question": (first, {"question_id": "q-3", "winner_id": "winner", "answers": group.answers}),
+        "non_dto_answer": (first, replace(group, answers=(("q-3-item-1", "(2)"), group.answers[0]))),
+        "answers_not_sequence": (first, replace(group, answers=None)),
+    }[defect]
+    app.config["NOTES_ENDED_SNAPSHOT"] = lambda *_: replace(snapshot, questions=broken)
+    reads_before = list(sheets.reads)
+    for action, fields in (("preview", {}), ("confirm", {"preview_id": "any-preview"})):
+        response = _post(client, f"writeback/{action}", activity_id=snapshot.activity_id, **fields)
+        assert (response.status_code, response.json["error"]["code"]) == (409, "RESULT_CATALOG_MISMATCH")
+    assert sheets.reads == reads_before and not sheets.writes
+
+
+@pytest.mark.parametrize("all_questions_skipped", [False, True], ids=["one-skipped", "all-skipped"])
+def test_writeback_page_disables_confirm_only_when_nothing_to_write(app, client, notes_case, all_questions_skipped):
+    teacher_id, _, sheets = notes_case
+    snapshot = _snapshot(app, teacher_id, _save(client))
+    if all_questions_skipped:
+        first, group = snapshot.questions
+        snapshot = replace(snapshot, questions=(first, replace(group, winner_id=None, answers=())))
+    app.config["NOTES_ENDED_SNAPSHOT"] = lambda *_: snapshot
+    response = client.post("/notes/courses/course/writeback/preview",
+                           data={"csrf_token": "notes-fixture", "activity_id": snapshot.activity_id})
+    page = response.get_data(as_text=True)
+    assert response.status_code == 200 and response.mimetype == "text/html"
+    assert f"略過 {2 if all_questions_skipped else 1} 題無勝組題目。" in page
+    assert ("所有題目都沒有勝組，沒有可回填的內容。" in page) is all_questions_skipped
+    assert ("<button disabled>確認回填</button>" in page) is all_questions_skipped
+    assert ("<button>確認回填</button>" in page) is not all_questions_skipped
+    assert not sheets.writes
